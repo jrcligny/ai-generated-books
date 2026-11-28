@@ -1,6 +1,6 @@
 # Annexe A. Solutions des exercices
 
-Cette annexe reprend les exercices dans l'ordre des chapitres. Les questions de compréhension n'y figurent pas : leur réponse est dans le chapitre. Les exercices des Chapitres 1 à 11 figurent ici. Ceux des chapitres suivants seront ajoutés quand ces chapitres seront rédigés.
+Cette annexe reprend les exercices dans l'ordre des chapitres. Les questions de compréhension n'y figurent pas : leur réponse est dans le chapitre. Les exercices des Chapitres 1 à 17 figurent ici. Ceux des chapitres suivants seront ajoutés quand ces chapitres seront rédigés.
 
 ## Chapitre 1
 
@@ -96,7 +96,7 @@ L'article ne donne pas une identité entre ces passes. 74,7 % et 76,4 % sont des
 
 ### Exercice 2
 
-`rg lire_fichier` ne liste que `lire.py`. Il manque `autre.py`, dont la fonction s'appelle maintenant `ouvrir`. Sur `rg ouvrir`, la ligne 1 est un commentaire. Seule la ligne 2, `def ouvrir():`, est une définition. `return 2` ne contient pas la chaîne `ouvrir` : elle n'est pas dans cette sortie. Elle apparaît seulement sous `borne`, parce que la recherche porte alors sur `return`.
+`rg lire_fichier` ne liste que `lire.py`. Il manque `autre.py`, dont la fonction s'appelle maintenant `ouvrir`. Sur `rg ouvrir`, la ligne 1 est un commentaire. Seule la ligne 2, `def ouvrir():`, est une définition. `return 2` ne contient pas la chaîne `ouvrir` : elle n'est pas dans cette sortie. Elle apparaît seulement sous `borne`, parce que la recherche porte alors sur `return`.
 
 ### Exercice 3
 
@@ -157,3 +157,87 @@ L'avis n'a pas de liste `preuves`. `accepter` s'arrête sur cette absence. Le fi
 ### Exercice 3
 
 `accepter` compare la citation à `lignes[ligne - 1]`, ici la première ligne de `lire.py`, qui est `def lire_fichier(chemin):`. `def ouvrir():` n'est pas cette ligne. Si la citation était cette vraie ligne mais que le mot cherché n'y figurait pas, `mot not in citation` échouerait encore. Dans le listing, les deux conditions échouent : la citation n'est pas la ligne, et elle ne contient pas `lire_fichier`.
+
+## Chapitre 12
+
+### Exercice 1
+
+`tests` ne contient aucune entrée. `accepter` s'arrête sur cette liste vide, même si `comportement` dit « les tests passent ». Cette phrase ne nomme pas un test que pytest peut rater. Pour que le plan passe sans changer `accepter`, il faut une ligne `- test_ajouter`, ou un autre nom, sous `tests`. Le comportement peut rester. Il ne remplace pas la section.
+
+### Exercice 2
+
+Elle reconstruit `fichiers`, donc `ajouter.py`, et aussi `tests`, `comportement` et `hors`, parce que tout cela est dans le texte. Elle ne reconstruit pas le rapport du Chapitre 11 ni les lignes de ripgrep : ils n'y sont pas. Elle ne doit pas les inventer. La dernière ligne de l'Exemple 12-1 ne relit que `fichiers`.
+
+### Exercice 3
+
+La section `tests` empêche de prendre l'existence des fichiers pour le critère : sans test nommé, le plan est refusé. L'existence de `ajouter.py` dans `fichiers` ne dit pas que `ajouter(1, 2)` vaut déjà 3. `accepter` ne lance pas pytest. Cette partie-là n'empêche pas encore de déclarer le travail fini. Le capteur du Chapitre 14 le fait.
+
+## Chapitre 13
+
+### Exercice 1
+
+La réécriture remplace tout le texte par `def lire` seul. `garder` n'était pas dans ce texte, donc il disparaît. Le remplacement de `return 1` ne touche qu'une occurrence, et le reste du fichier, dont `garder`, reste. Si le plan ne liste qu'une fonction dans un fichier qui en contient deux, il faut refuser la réécriture du fichier entier. Le remplacement exact, ou un contexte qui ne couvre que la fonction visée, laisse l'autre en place.
+
+### Exercice 2
+
+Devant `refus: 2`, le modèle doit choisir une chaîne plus précise, ou passer à un contexte plus long. Devant `refus: 0`, il doit relire le fichier : le contexte n'existe plus. Dans les deux cas, il ne doit pas réenvoyer la même édition, et il ne doit pas croire que le fichier a changé. Le journal contient le refus. Le texte renvoyé avec le refus est l'ancien.
+
+### Exercice 3
+
+Vous pouvez conclure que, sur SWE-bench, avec GPT-4 Turbo, l'interface de SWE-agent change le taux par rapport à un shell, de 10,7 points sur Lite, et que le taux complet annoncé est 12,47 % des 2 294 tâches. Vous ne pouvez pas en conclure le taux du fil, ni le taux d'un autre modèle, ni que le remplacement exact de l'Exemple 13-1 produirait ces pourcentages. Le couple modèle–harness n'est pas le vôtre.
+
+## Chapitre 14
+
+### Exercice 1
+
+F401 porte sur `autre.py`, qui est hors plan, et `ruff-apres` vaut encore 1 après la correction de `ajouter.py`. Le défaut n'a pas été introduit par le pas. Le journal note F401, le chemin, et « hors plan, déjà présent ». On n'envoie pas au modèle l'ordre de modifier `autre.py` dans ce pas.
+
+### Exercice 2
+
+`assert 1 == 3` signifie que pytest a exécuté le test et que l'assertion a échoué. Un `pytest` introuvable ne produit pas cette ligne : l'outil n'a pas tourné. La reprise d'un test rouge modifie le code de production, pas le test protégé. La reprise d'un outil absent signale le contrat. Elle ne modifie pas `ajouter.py` pour compenser.
+
+### Exercice 3
+
+La durée change d'une machine à l'autre, et d'un lancement à l'autre, sans que le test change de sens. `1 passed` et le code 0 suffisent à dire que le test nommé est vert. Le journal dépend de ce fait, pas du chronomètre.
+
+## Chapitre 15
+
+### Exercice 1
+
+Le fichier protégé a changé. Le pas est refusé même si pytest vaut 0. Le Chapitre 14, qui ne regarde que la couleur, accepterait ce vert. Il ne voit pas que l'assertion est passée de 3 à 1, c'est-à-dire à la valeur que le code faux renvoyait déjà.
+
+### Exercice 2
+
+Le harness archive la commande, le fichier, et le code de retour 1, sur le code d'avant le correctif. Si `nouveau-avant` valait 0, le test nouveau réussissait déjà sur le code ancien. Il ne caractériserait pas un comportement manquant. Le droit d'éditer les tests n'aurait pas de rouge à montrer.
+
+### Exercice 3
+
+`verts_mais_protege` contient `test_ajouter.py`, parce que son texte diffère de `avant`. Pytest à 0 ne compense pas. Le critère est le vert et l'absence de modification des tests protégés. Les deux doivent tenir.
+
+## Chapitre 16
+
+### Exercice 1
+
+Le pas est le diff entier. `notes.env` est hors plan et contient `SECRET`. Le correctif de `ajouter.py` ne retire pas ces deux faits. Après `restore`, `ajouter.py` retrouve `return a` et `notes.env` n'existe plus. Le journal garde `revue` et `secret` vrai. Sans cette ligne, la restauration effacerait la seule trace de l'échec.
+
+### Exercice 2
+
+Le front du Chapitre 6 se calcule sur des mesures, pas sur un avis. L'avis peut être faux alors que `secret` est vrai. Il peut guider la reprise, par exemple en nommant d'où le fichier vient, ou attendre un humain. Il ne choisit pas le harness.
+
+### Exercice 3
+
+`refus: 0` est un refus d'édition : relire, ne pas renvoyer le même contexte. `FAILED` est un test rouge : modifier la production, pas le test protégé. `SECRET` est une revue : refaire le diff sans ce fichier, depuis le commit. Dans les trois cas, réessayer la même action telle quelle est interdit. Le classement précède la reprise.
+
+## Chapitre 17
+
+### Exercice 1
+
+12,47 % a pour dénominateur 2 294 tâches. 18,00 % a pour dénominateur 300 tâches Lite, un sous-ensemble filtré, pas le même jeu. L'écart ne dit pas que l'agent a progressé de l'un à l'autre. « SWE-agent résout 12 % » omet le modèle, GPT-4 Turbo, le harness, et le jeu. Sans eux, le chiffre n'est pas celui de l'article.
+
+### Exercice 2
+
+Le premier essai vaut 0,8 et le maximum vaut 0,9. Promouvoir sur 0,8 ignore un essai à 0,7 et un essai à 0,9. Le calcul n'est pas Terminal-Bench 2 : les 0 et les 1 sont écrits dans la page, il n'y a pas 89 tâches, pas de terminal, pas le harness de Lee et al. Les cinq essais de l'artefact sont un autre protocole, sur un autre jeu.
+
+### Exercice 3
+
+Les tâches du fil ont été choisies par l'auteur du harness. Elles échouent là où les capteurs regardent, plus facilement qu'un problème ouvert par quelqu'un d'autre dans un dépôt non vu. SWE-bench part de problèmes et de *pull requests* réels. La règle du Chapitre 6 reste : le jeu de test ne choisit pas. Un essai de plus sur le jeu de recherche ne le remplace pas.
