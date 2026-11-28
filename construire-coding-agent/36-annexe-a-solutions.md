@@ -1,6 +1,6 @@
 # Annexe A. Solutions des exercices
 
-Cette annexe reprend les exercices dans l'ordre des chapitres. Les questions de compréhension n'y figurent pas : leur réponse est dans le chapitre. Les exercices des Chapitres 1 à 6 figurent ici. Ceux des chapitres suivants seront ajoutés quand ces chapitres seront rédigés.
+Cette annexe reprend les exercices dans l'ordre des chapitres. Les questions de compréhension n'y figurent pas : leur réponse est dans le chapitre. Les exercices des Chapitres 1 à 11 figurent ici. Ceux des chapitres suivants seront ajoutés quand ces chapitres seront rédigés.
 
 ## Chapitre 1
 
@@ -87,3 +87,73 @@ La deuxième ligne vaut `ok` parce que `r1` est déjà dans `vus`. La méthode r
 ### Exercice 3
 
 L'article ne donne pas une identité entre ces passes. 74,7 % et 76,4 % sont des cases du tableau 7. 64,4 % est la base du récit de l'annexe A, sur la recherche de dix itérations. Rien, dans les pages citées au chapitre, ne dit que 64,4 % est le point de départ du 74,7 %, ni que 76,4 % est le successeur du 63,3 % de la troisième itération dans la même commande. La phrase relie trois chiffres que l'article publie à des endroits différents, sans la clé qui les rendrait une seule courbe.
+
+## Chapitre 7
+
+### Exercice 1
+
+`cache.bin` est listé dans `.gitignore`. ripgrep, par défaut, ne le parcourt pas. `grep -R` n'a pas ce contrat : la ligne `./cache.bin:1:secret` est dans sa sortie. Pour que ripgrep montre le fichier, il faut retirer `cache.bin` de `.gitignore`, ou cesser de l'y inscrire. Changer la commande, par exemple avec une option qui désactive l'ignore, répond à une autre question que celle de l'exercice : l'exercice demande un changement dans le dépôt.
+
+### Exercice 2
+
+`rg lire_fichier` ne liste que `lire.py`. Il manque `autre.py`, dont la fonction s'appelle maintenant `ouvrir`. Sur `rg ouvrir`, la ligne 1 est un commentaire. Seule la ligne 2, `def ouvrir():`, est une définition. `return 2` ne contient pas la chaîne `ouvrir` : elle n'est pas dans cette sortie. Elle apparaît seulement sous `borne`, parce que la recherche porte alors sur `return`.
+
+### Exercice 3
+
+La ligne écartée par `borner` reste dans la sortie complète, écrite à côté du journal, comme les trajectoires du Chapitre 5. Le journal du Chapitre 2 ne garde que la forme bornée. Si la seconde ligne n'existe plus que dans cette forme, le proposeur ne peut plus la rouvrir. La jeter, c'est le résumé que le Chapitre 4 a mesuré comme insuffisant.
+
+## Chapitre 8
+
+### Exercice 1
+
+`lire_fichier` est une définition complète avant `def casse(`. L'arbre la reconnaît, donc `defs` la contient. `arbre True` dit que l'arbre marque une erreur quelque part, ici la définition qui ne ferme pas. La liste des noms ne dit ni où est l'erreur, ni qu'il y en a une.
+
+### Exercice 2
+
+Le motif `lire_fichier($$$)` exécuté par ast-grep 0.51.3 a rendu la ligne de l'appel, pas le commentaire. Le commentaire n'est pas un appel. ripgrep, au Chapitre 7, cherche la chaîne. Le commentaire contient ces lettres, donc il serait dans la sortie, avec la définition et l'appel.
+
+### Exercice 3
+
+Sans reconstruction, ctags répond encore `lire_fichier` : c'est le nom qu'il a indexé. L'arbre, relancé sur le fichier modifié, répond `ouvrir`, parce qu'il lit le source actuel. `aucune`, pour Pyright sur ce chapitre, veut dire que ce serveur n'a pas de définition à donner. Si le nouveau nom est dans un module que le serveur n'a pas lu, vous n'en concluez pas que le nom est absent du dépôt. Vous ouvrez le fichier, ou vous donnez le module au serveur.
+
+## Chapitre 9
+
+### Exercice 1
+
+Pour `(1, 0)`, le commentaire est à 1,0 et `lire_fichier` est à 0. ripgrep sur le nom `lire_fichier` trouverait la fonction, et il ne trouverait pas le commentaire si ce commentaire ne contient pas ce nom. C'est l'inverse du classement par direction.
+
+### Exercice 2
+
+0,71 est le cosinus de `(0, 1)` avec `(0,5, 0,5)`, la moyenne des deux fragments. Le fichier entier n'a plus qu'une direction. Deux vecteurs gardent le commentaire sur un axe et la fonction sur l'autre. La question `(0, 1)` vaut alors 1 sur la fonction et 0 sur le commentaire, au lieu d'un seul 0,71 qui ne désigne personne.
+
+### Exercice 3
+
+Le champ `texte` est celui que `meilleur` rend. Le réécrire fait passer la citation de `return 1` à `return 2`. Le vecteur peut rester `(0, 1)` pendant ce temps. Si l'édition a changé ce que la fonction fait, la direction stockée décrit encore l'ancien fragment. Mettre à jour la citation ne recalcule pas le vecteur.
+
+## Chapitre 10
+
+### Exercice 1
+
+`ouvrir` est servi en premier parce que la clé de tri met `nom in deja_ouverts` avant le compte. Sa ligne fait 13 caractères. `lire_fichier` en fait 25, et 13 plus 25 dépassent 30 : le `if` fait `continue`, la ligne n'est pas prise. `autre` fait 12 caractères. 13 plus 12 font 25, qui tient. Le compte 0 n'empêche pas l'ajout. Le compte 3 ne force pas le sien.
+
+### Exercice 2
+
+Le billet de 2023 décrit un rang sur un graphe de fichiers reliés par des dépendances, et un budget de 1k jetons via `--map-tokens`. Le `repomap.py` consulté appelle `networkx.pagerank` et part de `map_tokens` égal à 1024. L'exemple trie par un booléen puis par un compte, et il coupe à 30 caractères. 30 caractères ne sont pas 1024 jetons. Le chapitre ne les égale pas. Il montre seulement qu'une coupe peut écarter le symbole le plus cité.
+
+### Exercice 3
+
+L'arbre verrait un appel dont la fonction est `globals`, plus un indice. Il ne verrait pas un appel dont la fonction est l'identifiant `lire_fichier`. Le graphe de l'exemple, qui ne range que ces identifiants, ne peut pas répondre « qui appelle `lire_fichier` » pour ce site. La dernière ligne du listing est `False` pour cette raison.
+
+## Chapitre 11
+
+### Exercice 1
+
+`accepter` rendrait vrai. La seule preuve est la ligne 1 de `lire.py`, elle est égale au fichier, et elle contient `lire_fichier`. Ce vrai ne dit rien sur `autre.py` : ce fichier n'a pas été ouvert. L'appel `return lire_fichier('note')` peut exister et rester hors du rapport. Un rapport accepté avec un tour est incomplet, pas exhaustif.
+
+### Exercice 2
+
+L'avis n'a pas de liste `preuves`. `accepter` s'arrête sur cette absence. Le fichier peut contenir l'appel : le parent ne peut pas le vérifier à partir de la phrase. Le Chapitre 4 mesure ce genre de retour sur la classification : médiane 34,9 avec un résumé, médiane 50,0 avec les trajectoires brutes. Le refus reprend cet écart. Il ne prétend pas que la phrase est fausse.
+
+### Exercice 3
+
+`accepter` compare la citation à `lignes[ligne - 1]`, ici la première ligne de `lire.py`, qui est `def lire_fichier(chemin):`. `def ouvrir():` n'est pas cette ligne. Si la citation était cette vraie ligne mais que le mot cherché n'y figurait pas, `mot not in citation` échouerait encore. Dans le listing, les deux conditions échouent : la citation n'est pas la ligne, et elle ne contient pas `lire_fichier`.
