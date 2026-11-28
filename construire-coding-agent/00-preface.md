@@ -2,7 +2,7 @@
 
 Ce livre apprend à construire un *agent de code* (*coding agent*), puis à faire évoluer le programme qui l'entoure pendant que le modèle reste le même. Le score que vous publiez mesure ce couple. Changer de modèle sans dire ce qui l'entoure, ou changer l'entourage sans le mesurer, produit un chiffre que vous ne pouvez pas relire.
 
-La partie I pose cet entourage, que le livre appelle un *harness*, et la boucle externe qui le cherche. Les quatre parties suivantes, encore au plan, apprennent à trouver l'endroit où modifier, à produire une modification qui passe, à tenir le contexte, et à laisser l'agent exécuter du code en production. Aucune ne suppose un produit fictif. Le fil est un programme Python repris de chapitre en chapitre.
+La partie I pose cet entourage, que le livre appelle un *harness*, et la boucle externe qui le cherche. La partie II lui donne de quoi trouver l'endroit où agir. Les parties III à V, encore au plan, apprennent à produire une modification qui passe, à tenir le contexte, et à laisser l'agent exécuter du code en production. Aucune ne suppose un produit fictif. Le fil est un programme Python repris de chapitre en chapitre.
 
 ## À qui s'adresse ce livre
 
@@ -10,11 +10,11 @@ Vous êtes ingénieur logiciel. Vous avez déjà en production une boucle d'agen
 
 Le livre ne reprend pas l'introduction aux modèles de langage, ni le cours sur MCP, ni un tutoriel Helm. *De l'assistant à l'agent* a nommé le harness pour un assistant conversationnel, et son chapitre 17 se sert d'un agent de code pour écrire ce harness. Ici, l'agent de code est l'objet. Le livre se lit seul. Aucun chapitre ne demande d'avoir lu l'autre.
 
-Il vous faut lire un programme Python de la bibliothèque standard et suivre un appel HTTP décrit par un schéma. Les listings n'importent pas le SDK OpenAI. Ils passent par un faux client, pour que la boucle soit rejouable sans clé. Remplacer ce faux client par un client réel demande une clé d'API : la préface et les chapitres le signalent, et aucun exemple ne le fait.
+Il vous faut lire un programme Python et suivre un appel HTTP décrit par un schéma. La partie I reste dans la bibliothèque standard. La partie II appelle en plus les outils nommés plus bas. Les listings n'importent pas le SDK OpenAI. Ils passent par un faux client, pour que la boucle soit rejouable sans clé. Remplacer ce faux client par un client réel demande une clé d'API : la préface et les chapitres le signalent, et aucun exemple ne le fait.
 
 ## Organisation
 
-Cinq parties, vingt-neuf chapitres. L'ordre est celui du plan. Cette livraison n'en rédige que la première.
+Cinq parties, vingt-neuf chapitres. L'ordre est celui du plan. Les parties I et II sont rédigées.
 
 - La partie I, « Poser le harness, puis le chercher » (Chapitres 1 à 6), fixe le vocabulaire, écrit une boucle que l'on peut arrêter, enferme trois outils, lit la boucle externe publiée sous le nom Meta-Harness, l'écrit sur le fil, et choisit un candidat sans ouvrir le jeu de test.
 - La partie II, « Trouver où agir » (Chapitres 7 à 11), compare la recherche littérale, la structure, les embeddings, la carte du dépôt et les sous-agents d'exploration.
@@ -22,13 +22,13 @@ Cinq parties, vingt-neuf chapitres. L'ordre est celui du plan. Cette livraison n
 - La partie IV, « Tenir le contexte » (Chapitres 18 à 23), mesure ce que la fenêtre cesse de voir, sélectionne, compacte, cache un préfixe, isole un sous-agent et range les instructions.
 - La partie V, « Tenir l'agent en production » (Chapitres 24 à 29), traite les permissions, le Pod et la NetworkPolicy, MCP, les trajectoires, l'évaluation continue et la version déployée.
 
-La lecture de la partie I est linéaire. L'annexe A donne les solutions des exercices des Chapitres 1 à 6. Le glossaire donne l'anglais des termes introduits en italique dans cette partie. Les questions de compréhension ne sont pas reprises en annexe : leur réponse est dans le chapitre.
+La lecture des parties rédigées est linéaire. L'annexe A donne les solutions des exercices des Chapitres 1 à 11. Le glossaire donne l'anglais des termes introduits en italique dans les parties I et II. Les questions de compréhension ne sont pas reprises en annexe : leur réponse est dans le chapitre.
 
 ## Exemples, code, conventions
 
 Le fil n'a pas de nom de produit. Les tâches sont minimales : un contenu à retrouver, un fichier à lire, un remplacement à refuser, un score à ne pas mélanger avec un autre jeu. SWE-bench et Terminal-Bench 2 sont cités comme des bancs publiés. Aucun listing ne les lance.
 
-Les listings ont été exécutés avec Python 3.12.3 et la bibliothèque standard. Ils n'appellent pas de modèle. Quand une sortie suit un bloc, c'est la sortie obtenue. Les nombres affichés par Python utilisent un point. La prose utilise la virgule. `4.46` dans une sortie et 4,46 dans une phrase sont le même nombre.
+Les listings de la partie I ont été exécutés avec Python 3.12.3 et la bibliothèque standard. Ceux de la partie II ajoutent ripgrep 14.1.0, Universal Ctags 5.9.0, tree-sitter 0.27.0, tree-sitter-python 0.25.0, ast-grep 0.51.3 et Pyright 1.1.414. Ils n'appellent pas de modèle. Quand une sortie suit un bloc, c'est la sortie obtenue. Les nombres affichés par Python utilisent un point. La prose utilise la virgule. `4.46` dans une sortie et 4,46 dans une phrase sont le même nombre.
 
 Les appels de modèle suivent la forme de l'API Responses lue dans le guide d'appel de fonctions d'OpenAI au moment de cette rédaction : un outil dont le nom est au premier niveau, un élément `function_call`, un élément `function_call_output`. Le même guide documente aussi Chat Completions, et il indique que certains modèles récents n'acceptent les appels d'outils que sur Responses. Les listings restent sur Responses. Ils ne fixent pas un nom de modèle : le paramètre vaut `modele-fige`.
 
