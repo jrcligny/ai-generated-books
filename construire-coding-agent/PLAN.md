@@ -153,7 +153,7 @@ Le chapitre pose les trois usages du § 3 et le formalisme court de l'article : 
 
 Fichier prévu : `03-ch02.md`.
 
-Le chapitre écrit la boucle du fil contre le contrat d'outils compatible OpenAI : message du développeur, définition des outils, appel, résultat, nouvel appel. L'adaptateur est le SDK OpenAI. Un aparté dit comment le même contrat se mappe si la passerelle ne parle que Chat Completions ou que Responses ; la préface aura épinglé la surface utilisée. La boucle appartient au harness : limite de tours, limite de durée, limite de jetons, arrêt quand le modèle rend une réponse finale, arrêt quand un outil déclare l'échec. Chaque tour est déjà un enregistrement structuré, parce que le chapitre 6 devra le relire. Le chapitre ne réenseigne pas la boucle conversationnelle de l'autre livre. Il fixe ce qui change pour du code : le résultat d'un outil est souvent un artefact de fichier ou de processus, et l'arrêt utile est parfois « les tests passent », pas « l'utilisateur a répondu ».
+Le chapitre écrit la boucle du fil contre l'API Responses : liste d'entrée, outil de fonction, `function_call`, `function_call_output`. Le client exécuté est un faux client. Chat Completions est mentionnée, sans second tutoriel. La boucle appartient au harness : limite de tours, limite de durée, limite de jetons, arrêt quand le modèle rend une réponse finale, arrêt quand un outil déclare l'échec. Chaque tour est déjà un enregistrement structuré, parce que le chapitre 6 devra le relire. Le chapitre ne réenseigne pas la boucle conversationnelle de l'autre livre. Il fixe ce qui change pour du code : le résultat d'un outil est souvent un artefact de fichier ou de processus, et l'arrêt utile est parfois « les tests passent », pas « l'utilisateur a répondu ».
 
 **À la fin, le lecteur sait** écrire une boucle d'agent de code sur le contrat d'outils OpenAI ; placer trois arrêts qui ne dépendent pas du modèle ; produire un journal de tour exploitable ; reconnaître une boucle qui ne peut pas terminer.
 
@@ -497,19 +497,23 @@ Ces points sont assez précis pour orienter le plan, et trop mobiles ou trop ind
 
 - Le facteur « 6× » annoncé par Lee et al. en renvoyant à Tian et al., SWE-bench Mobile. Le chapitre 1 ne le tient pour établi qu'après ouverture de l'article source.
 - Le billet de Can Bölük. Même traitement.
-- Les seuils, la durée de vie et la remise du cache de prompt OpenAI, et le choix entre Responses et Chat Completions selon la passerelle de l'auteur.
+- Les seuils, la durée de vie et la remise du cache de prompt OpenAI. La surface d'exemple est tranchée : Responses. Ces seuils restent ceux du chapitre 21.
 - Les classements Terminal-Bench 2 et SWE-bench. Le livre cite le tableau de l'article avec sa date. Il ne suit pas un classement vivant.
 - Le coût « environ 500 dollars et 4 à 6 heures par itération » écrit dans `reference_examples/terminal_bench_2/README.md`. C'est une estimation du dépôt, pour Opus 4.6, 89 tâches, 2 essais, concurrence 50.
 - L'interface Python de Harbor et de Terminus 2, si un listing s'en approche. Le fil ne doit pas en dépendre pour tourner.
 - La courbe en U de Liu et al. sur le modèle que l'auteur utilise. Le chapitre 18 la présente comme un résultat de 2024 à retester, pas comme une loi du modèle courant.
 
-## 13. Questions ouvertes pour l'auteur
+## 13. Décisions de l'auteur
 
-1. **Titre et terme.** Le plan propose *Construire un coding agent*, la prose « agent de code », et le dossier `construire-coding-agent`. L'autre livre dit « agent de programmation ». Faut-il aligner le terme, ou assumer les deux dans le glossaire ?
-2. **Dépôt compagnon.** Le plan met les listings dans le livre et ne crée pas de dépôt. Un dépôt séparé deviendrait utile dès que les tâches du fil devront être rejouées à l'identique. Le souhaitez-vous avant la rédaction, ou seulement si un chapitre l'exige ?
-3. **Surface d'API.** Les listings visent le contrat d'outils compatible OpenAI. La passerelle en production parle-t-elle Responses, Chat Completions, ou les deux ? La préface épinglera la réponse.
-4. **Profondeur Kubernetes.** Le chapitre 25 montre un Pod et une NetworkPolicy, et laisse Helm et Terraform comme l'endroit où vous rangez ce contrat, sans les enseigner. Souhaitez-vous un chart Helm minimal dans le chapitre, ou ce contrat suffit-il ?
-5. **Bancs publics.** Le fil ne lance ni SWE-bench ni Terminal-Bench 2. Un atelier optionnel, hors du chemin de lecture, qui exécute une seule tâche Terminal-Bench, vous serait-il utile malgré le coût, ou le plan actuel vous convient-il ?
-6. **Découpage.** Vingt-neuf chapitres. Deux fusions possibles si vous voulez une épine plus courte : le 15 avec le 16 (TDD et revue), le 28 avec le 29 (promotion et déploiement). Chaque fusion mélange deux gestes que le plan tient pour distincts.
-7. **Co-évolution des poids.** WHALE et la piste « future work » de Lee et al. restent hors manuscrit, nommées en conclusion. Confirmez-vous, ou voulez-vous un chapitre qui dit seulement ce que cette co-évolution changerait au protocole, sans l'implémenter ?
-8. **Lien avec l'agent conversationnel.** Le plan le laisse dans la préface et ne prévoit pas de chapitre pont vers MCP Apps. Confirmez-vous ?
+L'auteur a validé le plan et tranché les questions ouvertes, avant la rédaction de la partie I.
+
+1. **Titre et terme.** Le titre reste *Construire un coding agent*. La prose dit « agent de code ». Le glossaire donne *coding agent*. L'autre livre peut continuer de dire « agent de programmation » : les deux entrées coexistent, elles ne sont pas fusionnées.
+2. **Dépôt compagnon.** Les listings sont dans le livre. Il n'y a pas de dépôt compagnon.
+3. **Surface d'API.** Les exemples exécutés suivent l'API Responses. Chat Completions est mentionnée, pas enseignée comme second tutoriel.
+4. **Kubernetes.** Le chapitre 25, quand il sera rédigé, s'arrête au Pod et à la NetworkPolicy. Pas de chart Helm.
+5. **Bancs publics.** Pas d'atelier qui lance une tâche Terminal-Bench. Le fil ne lance ni SWE-bench ni Terminal-Bench 2.
+6. **Découpage.** Vingt-neuf chapitres, sans fusion.
+7. **Co-évolution des poids.** Nommée en conclusion seulement, sans chapitre.
+8. **Agent conversationnel.** Pas de chapitre pont vers MCP Apps.
+
+La partie I est rédigée. Les parties II à V restent au plan.

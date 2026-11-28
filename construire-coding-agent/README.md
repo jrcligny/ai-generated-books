@@ -1,23 +1,34 @@
 # Construire un coding agent
 
-Livre autonome, en français, pour un ingénieur qui exploite déjà des agents et veut construire un agent de code : une boucle, des outils, un bac à sable, une mesure, puis une boucle externe qui fait évoluer le *harness* pendant que le modèle reste figé. Les exemples suivent un contrat d'outils compatible OpenAI. Le fil technique est le même programme Python, repris de chapitre en chapitre, sans produit fictif.
+Livre autonome, en français, pour un ingénieur qui exploite déjà des agents et veut construire un agent de code : une boucle, des outils, un bac à sable, une mesure, puis une boucle externe qui fait évoluer le *harness* pendant que le modèle reste figé. Les exemples suivent l'API Responses, avec un faux client, sans clé. Le fil technique est le même programme Python, repris de chapitre en chapitre, sans produit fictif.
 
-Cinq parties, vingt-neuf chapitres. Rien n'est rédigé. Le découpage, l'ordre retenu, les sources et les questions ouvertes pour l'auteur sont dans le [plan](PLAN.md). Les conventions de style, tirées du guide O'Reilly et adaptées au français, sont dans [STYLE.md](STYLE.md). Ces deux fichiers sont des documents de travail : ils ne font pas partie du livre publié.
+Cinq parties, vingt-neuf chapitres. La partie I est rédigée. Le découpage de la suite, l'ordre retenu et les décisions de l'auteur sont dans le [plan](PLAN.md). Les conventions de style, tirées du guide O'Reilly et adaptées au français, sont dans [STYLE.md](STYLE.md). Ces deux fichiers sont des documents de travail : ils ne font pas partie du livre publié.
+
+- [Préface](00-preface.md)
+
+## Partie I. Poser le harness, puis le chercher
+
+- [Ouverture de la partie I](01-partie1.md)
+- [Chapitre 1. Ce qui entoure un modèle figé](02-ch01.md)
+- [Chapitre 2. Une boucle que l'on peut arrêter et mesurer](03-ch02.md)
+- [Chapitre 3. Bac à sable, outils et premier score](04-ch03.md)
+- [Chapitre 4. Meta-Harness : une recherche sur le code du harness](05-ch04.md)
+- [Chapitre 5. Écrire la boucle externe](06-ch05.md)
+- [Chapitre 6. Le front de Pareto et le jeu de test](07-ch06.md)
+
+## Annexe et glossaire
+
+Les solutions et le glossaire couvrent la partie I. Les chapitres suivants y seront ajoutés.
+
+- [Annexe A. Solutions des exercices](36-annexe-a-solutions.md)
+- [Glossaire français-anglais](38-glossaire.md)
 
 ## À venir
 
-Ces fichiers ne sont pas rédigés. Le plan les décrit. L'ordre de lecture est celui du tableau.
+Ces fichiers ne sont pas rédigés. Le plan les décrit. Les préfixes 36 et 38 sont l'annexe et le glossaire, déjà écrits. Les fichiers à venir vont de 08 à 35. L'ordre de lecture est celui du tableau, pas le tri des noms.
 
 | Fichier prévu | Pièce |
 |---|---|
-| `00-preface.md` | Préface |
-| `01-partie1.md` | Partie I. Poser le harness, puis le chercher |
-| `02-ch01.md` | Chapitre 1. Ce qui entoure un modèle figé |
-| `03-ch02.md` | Chapitre 2. Une boucle que l'on peut arrêter et mesurer |
-| `04-ch03.md` | Chapitre 3. Bac à sable, outils et premier score |
-| `05-ch04.md` | Chapitre 4. Meta-Harness : une recherche sur le code du harness |
-| `06-ch05.md` | Chapitre 5. Écrire la boucle externe |
-| `07-ch06.md` | Chapitre 6. Le front de Pareto et le jeu de test |
 | `08-partie2.md` | Partie II. Trouver où agir |
 | `09-ch07.md` | Chapitre 7. Recherche littérale : ripgrep et glob |
 | `10-ch08.md` | Chapitre 8. Structure du code : tree-sitter, symboles et LSP |
@@ -46,8 +57,5 @@ Ces fichiers ne sont pas rédigés. Le plan les décrit. L'ordre de lecture est 
 | `33-ch28.md` | Chapitre 28. Évaluations continues |
 | `34-ch29.md` | Chapitre 29. Déployer et versionner le harness |
 | `35-conclusion.md` | Conclusion |
-| `36-annexe-a-solutions.md` | Annexe A. Solutions des exercices |
-| `37-annexe-b-fil.md` | Annexe B. Carte du fil |
-| `38-glossaire.md` | Glossaire français-anglais |
 
 [Retour à la liste des livres](../README.md)
