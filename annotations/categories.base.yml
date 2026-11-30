@@ -1,0 +1,61 @@
+# Base annotation categories, shared by every book.
+# Normative rules: docs/annotations/SPEC.md §6.1 (branch docs/annotation-spec).
+# Each book extends this list in <book>/annotation-categories.yml (extends / add / remove / override).
+# Fields: id (stable, ^[a-z][a-z0-9_]*$), label (English, UI), label_fr (optional),
+# color (hex), default_action (SPEC §6.2), description (optional), deprecated (optional).
+# structure, fact_check and example are protected: they cannot be removed (SPEC §11.7 scope guard).
+categories:
+  - id: style
+    label: Style
+    label_fr: Style
+    color: "#7c3aed"
+    default_action: rewrite
+    description: Voice, register, typography, agreement, a STYLE.md rule
+  - id: clarify
+    label: Clarify
+    label_fr: À éclaircir
+    color: "#2563eb"
+    default_action: rewrite
+    description: The target reader does not understand; opaque metaphor, logical leap
+  - id: deepen
+    label: Deepen
+    label_fr: Approfondir
+    color: "#0891b2"
+    default_action: expand
+    description: Correct but too short; the "why" or a limit is missing
+  - id: cut
+    label: Cut
+    label_fr: Couper
+    color: "#64748b"
+    default_action: remove
+    description: Redundant, off topic, filler
+  - id: fact_check
+    label: Fact check
+    label_fr: Vérifier un fait
+    color: "#dc2626"
+    default_action: verify
+    description: Doubtful number, quote, code output or reference
+  - id: consistency
+    label: Inconsistency
+    label_fr: Incohérence
+    color: "#ea580c"
+    default_action: rewrite
+    description: Contradicts another passage, another chapter or the glossary
+  - id: structure
+    label: Structure
+    label_fr: Structure
+    color: "#ca8a04"
+    default_action: move
+    description: Order of ideas, sectioning, placement of a callout
+  - id: example
+    label: Missing example
+    label_fr: Manque d'exemple
+    color: "#16a34a"
+    default_action: add_example
+    description: Abstract notion without an example, figure or exercise
+  - id: terminology
+    label: Terminology
+    label_fr: Terminologie
+    color: "#db2777"
+    default_action: rewrite
+    description: Poorly chosen term, undefined, missing from the glossary

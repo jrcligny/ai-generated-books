@@ -1,0 +1,20 @@
+# Books published by the reader (tools/reader). Schema: tools/reader/SPEC.md, section "books.yml".
+# status: complete | in-progress. Titles stay in the book language.
+books:
+  - id: construire-agent-conversationnel
+    title: "De l'assistant à l'agent : anatomie d'un agent conversationnel"
+    lang: fr
+    status: complete
+    dir: construire-agent-conversationnel
+  - id: construire-coding-agent
+    title: Construire un coding agent
+    lang: fr
+    status: in-progress
+    dir: construire-coding-agent
+    style: STYLE.md
+  - id: fondamentaux-machine-learning
+    title: Fondamentaux du Machine Learning
+    lang: fr
+    status: in-progress
+    dir: fondamentaux-machine-learning
+    style: STYLE.md

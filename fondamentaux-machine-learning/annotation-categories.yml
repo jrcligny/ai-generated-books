@@ -1,0 +1,12 @@
+# Annotation categories of this book: base list (annotations/categories.base.yml) + changes.
+# Rules: docs/annotations/SPEC.md §6.1. Initial proposal, to be validated.
+extends: base
+add:
+  - id: math
+    label: Formula or calculation
+    label_fr: Formule ou calcul
+    color: "#4f46e5"
+    default_action: verify
+    description: Wrong or badly written formula, hand calculation that does not add up, unit
+remove: []
+override: {}

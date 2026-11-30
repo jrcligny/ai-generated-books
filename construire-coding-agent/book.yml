@@ -1,0 +1,216 @@
+# Book structure read by the reader (tools/reader). Schema: tools/reader/SPEC.md, section "book.yml".
+# Generated from README.md; `npm run check` verifies both stay consistent (files, titles, statuses, order).
+# id: stable URL slug; status: written | planned; aliases: former file names. Titles stay in the book language.
+caption_style: dot
+parts:
+  - id: front-matter
+    title: null
+    chapters:
+      - id: preface
+        file: 00-preface.md
+        title: Préface
+        status: written
+  - id: part-1
+    title: Partie I. Poser le harness, puis le chercher
+    chapters:
+      - id: part-1
+        file: 01-partie1.md
+        number: 1
+        title: Ouverture de la partie I
+        status: written
+      - id: chapter-1
+        file: 02-ch01.md
+        number: 1
+        title: Chapitre 1. Ce qui entoure un modèle figé
+        status: written
+      - id: chapter-2
+        file: 03-ch02.md
+        number: 2
+        title: Chapitre 2. Une boucle que l'on peut arrêter et mesurer
+        status: written
+      - id: chapter-3
+        file: 04-ch03.md
+        number: 3
+        title: Chapitre 3. Bac à sable, outils et premier score
+        status: written
+      - id: chapter-4
+        file: 05-ch04.md
+        number: 4
+        title: "Chapitre 4. Meta-Harness : une recherche sur le code du harness"
+        status: written
+      - id: chapter-5
+        file: 06-ch05.md
+        number: 5
+        title: Chapitre 5. Écrire la boucle externe
+        status: written
+      - id: chapter-6
+        file: 07-ch06.md
+        number: 6
+        title: Chapitre 6. Le front de Pareto et le jeu de test
+        status: written
+  - id: part-2
+    title: Partie II. Trouver où agir
+    chapters:
+      - id: part-2
+        file: 08-partie2.md
+        number: 2
+        title: Ouverture de la partie II
+        status: written
+      - id: chapter-7
+        file: 09-ch07.md
+        number: 7
+        title: "Chapitre 7. Recherche littérale : ripgrep et glob"
+        status: written
+      - id: chapter-8
+        file: 10-ch08.md
+        number: 8
+        title: "Chapitre 8. Structure du code : tree-sitter, symboles et LSP"
+        status: written
+      - id: chapter-9
+        file: 11-ch09.md
+        number: 9
+        title: Chapitre 9. Recherche sémantique par embeddings
+        status: written
+      - id: chapter-10
+        file: 12-ch10.md
+        number: 10
+        title: Chapitre 10. Carte du dépôt et graphe de code
+        status: written
+      - id: chapter-11
+        file: 13-ch11.md
+        number: 11
+        title: Chapitre 11. Sous-agents d'exploration
+        status: written
+  - id: part-3
+    title: Partie III. Produire une modification qui passe
+    chapters:
+      - id: part-3
+        file: 14-partie3.md
+        number: 3
+        title: Ouverture de la partie III
+        status: written
+      - id: chapter-12
+        file: 15-ch12.md
+        number: 12
+        title: Chapitre 12. Planifier une modification
+        status: written
+      - id: chapter-13
+        file: 16-ch13.md
+        number: 13
+        title: Chapitre 13. Formats d'édition
+        status: written
+      - id: chapter-14
+        file: 17-ch14.md
+        number: 14
+        title: Chapitre 14. Exécution et boucles de retour
+        status: written
+      - id: chapter-15
+        file: 18-ch15.md
+        number: 15
+        title: Chapitre 15. TDD agentique
+        status: written
+      - id: chapter-16
+        file: 19-ch16.md
+        number: 16
+        title: Chapitre 16. Vérification, auto-revue et reprise
+        status: written
+      - id: chapter-17
+        file: 20-ch17.md
+        number: 17
+        title: Chapitre 17. SWE-bench, Terminal-Bench et un jeu à soi
+        status: written
+  - id: part-4
+    title: Partie IV. Tenir le contexte
+    chapters:
+      - id: part-4
+        file: 21-partie4.md
+        number: 4
+        title: Partie IV. Tenir le contexte
+        status: planned
+      - id: chapter-18
+        file: 22-ch18.md
+        number: 18
+        title: Chapitre 18. Dégradation en contexte long
+        status: planned
+      - id: chapter-19
+        file: 23-ch19.md
+        number: 19
+        title: Chapitre 19. Sélection et récupération du contexte
+        status: planned
+      - id: chapter-20
+        file: 24-ch20.md
+        number: 20
+        title: Chapitre 20. Compaction et résumé
+        status: planned
+      - id: chapter-21
+        file: 25-ch21.md
+        number: 21
+        title: Chapitre 21. Cache de prompt, coût et latence
+        status: planned
+      - id: chapter-22
+        file: 26-ch22.md
+        number: 22
+        title: Chapitre 22. Sous-agents et isolement du contexte
+        status: planned
+      - id: chapter-23
+        file: 27-ch23.md
+        number: 23
+        title: Chapitre 23. Mémoire et fichiers d'instructions
+        status: planned
+  - id: part-5
+    title: Partie V. Tenir l'agent en production
+    chapters:
+      - id: part-5
+        file: 28-partie5.md
+        number: 5
+        title: Partie V. Tenir l'agent en production
+        status: planned
+      - id: chapter-24
+        file: 29-ch24.md
+        number: 24
+        title: Chapitre 24. Sécurité d'un agent qui exécute du code
+        status: planned
+      - id: chapter-25
+        file: 30-ch25.md
+        number: 25
+        title: Chapitre 25. Bac à sable et permissions en production
+        status: planned
+      - id: chapter-26
+        file: 31-ch26.md
+        number: 26
+        title: Chapitre 26. MCP dans un agent de code
+        status: planned
+      - id: chapter-27
+        file: 32-ch27.md
+        number: 27
+        title: Chapitre 27. Observabilité des trajectoires
+        status: planned
+      - id: chapter-28
+        file: 33-ch28.md
+        number: 28
+        title: Chapitre 28. Évaluations continues
+        status: planned
+      - id: chapter-29
+        file: 34-ch29.md
+        number: 29
+        title: Chapitre 29. Déployer et versionner le harness
+        status: planned
+  - id: conclusion
+    title: Conclusion
+    chapters:
+      - id: conclusion
+        file: 35-conclusion.md
+        title: Conclusion
+        status: planned
+  - id: back-matter
+    title: Annexe et glossaire
+    chapters:
+      - id: appendix-a
+        file: 36-annexe-a-solutions.md
+        number: A
+        title: Annexe A. Solutions des exercices
+        status: written
+      - id: glossary
+        file: 38-glossaire.md
+        title: Glossaire français-anglais
+        status: written
