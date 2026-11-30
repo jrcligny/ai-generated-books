@@ -1,0 +1,11 @@
+# Catégories d'annotation de ce livre : socle annotations/categories.base.yml + ajustements.
+# Proposition initiale, à valider.
+extends: base
+add:
+  - id: workshop
+    label: Atelier
+    color: "#0d9488"
+    default_action: verify
+    description: Écart entre le chapitre et l'atelier du dépôt compagnon (énoncé, décision, tests)
+remove: []
+override: {}

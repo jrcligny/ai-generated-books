@@ -1,0 +1,57 @@
+# À copier dans .github/workflows/reader.yml (voir tools/reader/README.md, « Publication »).
+name: Liseuse
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: liseuse-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Contrôles, tests et build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/reader
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tools/reader/package-lock.json
+      - run: npm ci
+      - name: Concordance README ↔ book.yml, glossary.yml ↔ glossaire, catégories d'annotation
+        run: npm run check
+      - name: Tests (dont fidélité texte rendu = slice du .md)
+        run: npm test
+      - name: Build du site
+        run: npm run build -- "$RUNNER_TEMP/site"
+      - name: Publier l'artefact Pages
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    name: Déploiement GitHub Pages
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

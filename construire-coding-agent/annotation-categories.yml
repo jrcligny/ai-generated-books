@@ -1,0 +1,11 @@
+# Catégories d'annotation de ce livre : socle annotations/categories.base.yml + ajustements.
+# Proposition initiale, à valider.
+extends: base
+add:
+  - id: listing
+    label: Listing
+    color: "#0f766e"
+    default_action: verify
+    description: Listing qui ne s'exécute pas, ne correspond pas au texte ou dépend d'une version non épinglée
+remove: []
+override: {}

@@ -1,0 +1,49 @@
+# Socle des catégories d'annotation, commun à tous les livres (SPEC annotations §6.1).
+# Chaque livre l'étend dans <livre>/annotation-categories.yml (extends / add / remove / override).
+# default_action : action proposée par défaut dans l'outil de saisie (SPEC §6.2).
+categories:
+  - id: style
+    label: Style
+    color: "#7c3aed"
+    default_action: rewrite
+    description: Voix, registre, typographie, accord, règle de STYLE.md
+  - id: clarify
+    label: À éclaircir
+    color: "#2563eb"
+    default_action: rewrite
+    description: Le lecteur visé ne comprend pas ; métaphore opaque, saut logique
+  - id: deepen
+    label: Approfondir
+    color: "#0891b2"
+    default_action: expand
+    description: Juste mais trop court ; manque le « pourquoi » ou une limite
+  - id: cut
+    label: Couper
+    color: "#64748b"
+    default_action: remove
+    description: Redondant, hors sujet, remplissage
+  - id: fact_check
+    label: Vérifier un fait
+    color: "#dc2626"
+    default_action: verify
+    description: Chiffre, citation, sortie de code, référence douteuse
+  - id: consistency
+    label: Incohérence
+    color: "#ea580c"
+    default_action: rewrite
+    description: Contradiction avec un autre passage, un autre chapitre ou le glossaire
+  - id: structure
+    label: Structure
+    color: "#ca8a04"
+    default_action: move
+    description: Ordre des idées, découpage en sections, place d'un encadré
+  - id: example
+    label: Manque d'exemple
+    color: "#16a34a"
+    default_action: add_example
+    description: Notion abstraite sans exemple, figure ou exercice
+  - id: terminology
+    label: Terminologie
+    color: "#db2777"
+    default_action: rewrite
+    description: Terme mal choisi, non défini, absent du glossaire

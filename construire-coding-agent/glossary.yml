@@ -1,0 +1,149 @@
+# Glossaire du livre : source de vérité.
+# Le fichier 38-glossaire.md est généré depuis ce fichier : npm --prefix tools/reader run gen-glossary
+# Champs du renderer : forms (variantes), aliases (sigles, casse respectée), case_sensitive,
+# link (auto : 1re occurrence par chapitre ; first : 1re occurrence du livre ; never), see (renvoi).
+schema: 1
+file: 38-glossaire.md
+preamble: |
+  # Glossaire français-anglais
+
+  Le Tableau G-1 rassemble les termes introduits en italique dans la préface et les parties I à III, avec l'anglais et le lieu de la première occurrence. Les parties suivantes ajouteront leurs entrées.
+
+  *Tableau G-1. Termes des parties I à III*
+header:
+  - Terme français
+  - Terme anglais
+  - Définition
+  - Lieu
+entries:
+  - id: agent-de-code
+    term: agent de code
+    en: "*coding agent*"
+    definition: Agent dont la tâche est de lire et de modifier un dépôt, dans une boucle outillée
+    introduced: Préface
+    forms:
+      - agents de code
+  - id: arbre-de-syntaxe-concret
+    term: arbre de syntaxe concret
+    en: "*concrete syntax tree*"
+    definition: Arbre que tree-sitter construit pour un fichier, y compris quand la syntaxe est incomplète
+    introduced: "8"
+  - id: bac-à-sable
+    term: bac à sable
+    en: "*sandbox*"
+    definition: "Périmètre d'exécution fermé : dépôt, commandes autorisées, et plus tard conteneur"
+    introduced: "3"
+  - id: capteur
+    term: capteur
+    en: "*feedback*"
+    definition: Contrôle qui observe après l'action. Ici, compilation, linter, types, test
+    introduced: "12"
+    forms:
+      - capteurs
+  - id: carte-de-dépôt
+    term: carte de dépôt
+    en: "*repository map*"
+    definition: Signatures choisies dans un budget pour montrer la forme du dépôt
+    introduced: "10"
+  - id: embedding
+    term: embedding
+    en: "*embedding*"
+    definition: Vecteur dense associé à un fragment. Dans le Chapitre 9, les coordonnées sont écrites à la main
+    introduced: "9"
+    forms:
+      - embeddings
+  - id: établi
+    term: établi
+    en: "*established*"
+    definition: Résultat dont la source a été ouverte, avec son jeu et sa métrique
+    introduced: Préface
+  - id: front-de-pareto
+    term: front de Pareto
+    en: "*Pareto frontier*"
+    definition: Candidats qu'aucun autre ne domine sur les objectifs retenus
+    introduced: "1"
+  - id: graphe-dappels
+    term: graphe d'appels
+    en: "*call graph*"
+    definition: Liens entre un appel et le nom appelé, pour les appels que l'arbre voit comme tels
+    introduced: "10"
+  - id: guide
+    term: guide
+    en: "*feedforward*"
+    definition: Contrôle qui anticipe l'action. Le plan fichier en est un
+    introduced: "12"
+    forms:
+      - guides
+    link: first
+  - id: harness
+    term: harness
+    en: "*harness*"
+    definition: Code qui décide quoi stocker, récupérer et présenter à un modèle figé
+    introduced: Préface
+  - id: interface-agent-ordinateur
+    term: interface agent-ordinateur
+    en: "*agent-computer interface*"
+    definition: Commandes offertes au modèle et forme du retour, au sens de Yang et al.
+    introduced: "13"
+  - id: jeu-de-recherche
+    term: jeu de recherche
+    en: "*search set*"
+    definition: Tâches qui servent à choisir un harness
+    introduced: "3"
+  - id: jeu-de-test
+    term: jeu de test
+    en: "*test set*"
+    definition: Tâches tenues hors du choix, pour une mesure
+    introduced: "3"
+  - id: point-de-contrôle
+    term: point de contrôle
+    en: "*checkpoint*"
+    definition: Commit posé par le harness avant une édition, pour pouvoir restaurer
+    introduced: "16"
+  - id: pratique-courante
+    term: pratique courante
+    en: "*common practice*"
+    definition: Geste d'ingénierie répandu, sans expérience qui le tranche
+    introduced: Préface
+  - id: proposeur
+    term: proposeur
+    en: "*proposer*"
+    definition: Agent de code qui lit le magasin des essais et écrit un nouveau harness
+    introduced: "4"
+  - id: récompense
+    term: récompense
+    en: "*reward*"
+    definition: Score d'une trajectoire sur une tâche
+    introduced: "1"
+  - id: similarité-cosinus
+    term: similarité cosinus
+    en: "*cosine similarity*"
+    definition: Produit scalaire de deux vecteurs, divisé par le produit de leurs normes
+    introduced: "9"
+  - id: sous-agent
+    term: sous-agent
+    en: "*subagent*"
+    definition: Agent lancé pour une question, avec un budget, qui rend un rapport au parent
+    introduced: "11"
+    forms:
+      - sous-agents
+  - id: trajectoire
+    term: trajectoire
+    en: "*trajectory*"
+    definition: Suite des invites, des réponses et des mises à jour d'état
+    introduced: "1"
+    forms:
+      - trajectoires
+  - id: validation-dinterface
+    term: validation d'interface
+    en: "*interface validation*"
+    definition: Contrôle qu'un candidat expose le contrat attendu, avant l'évaluation chère
+    introduced: "4"
+  - id: zone-dincertitude
+    term: zone d'incertitude
+    en: "*unsettled claim*"
+    definition: Classement, tarif, ou estimation qui dépend d'une date ou d'un dépôt
+    introduced: Préface
+postamble: |
+  
+  Meta-Harness, avec capitale et trait d'union, n'est pas une entrée de traduction. C'est le nom du système de Lee et al. (2026). Le mot harness, en minuscules, reste le nom commun.

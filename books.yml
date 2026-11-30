@@ -1,0 +1,19 @@
+# Livres publiés par la liseuse (tools/reader).
+books:
+  - id: construire-agent-conversationnel
+    title: "De l'assistant à l'agent : anatomie d'un agent conversationnel"
+    lang: fr
+    status: complet
+    dir: construire-agent-conversationnel
+  - id: construire-coding-agent
+    title: Construire un coding agent
+    lang: fr
+    status: en-cours
+    dir: construire-coding-agent
+    style: STYLE.md
+  - id: fondamentaux-machine-learning
+    title: Fondamentaux du Machine Learning
+    lang: fr
+    status: en-cours
+    dir: fondamentaux-machine-learning
+    style: STYLE.md

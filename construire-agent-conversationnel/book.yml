@@ -1,0 +1,156 @@
+# Structure du livre, lue par la liseuse (tools/reader).
+# Généré depuis README.md ; le check CI vérifie que les deux concordent.
+# id : slug d'URL stable ; aliases : anciens noms de fichiers.
+caption_style: dash
+parts:
+  - id: liminaire
+    title: null
+    chapters:
+      - id: preface
+        file: 00-preface.md
+        title: Préface
+        status: redige
+  - id: partie-1
+    title: "Partie I — Fondations : du modèle à l'assistant outillé"
+    chapters:
+      - id: partie-1
+        file: 01-partie1.md
+        number: 1
+        title: Ouverture de la partie I
+        status: redige
+      - id: chapitre-1
+        file: 02-ch01.md
+        number: 1
+        title: Chapitre 1 — L'IA générative dans le paysage de l'IA
+        status: redige
+      - id: chapitre-2
+        file: 03-ch02.md
+        number: 2
+        title: Chapitre 2 — Comment un grand modèle de langage génère du texte
+        status: redige
+      - id: chapitre-3
+        file: 04-ch03.md
+        number: 3
+        title: "Chapitre 3 — Du modèle à l'assistant : rôles, consignes et harness"
+        status: redige
+      - id: chapitre-4
+        file: 05-ch04.md
+        number: 4
+        title: "Chapitre 4 — Les outils : quand le modèle demande à agir"
+        status: redige
+  - id: partie-2
+    title: "Partie II — Agir : la boucle, les outils et le droit d'agir"
+    chapters:
+      - id: partie-2
+        file: 06-partie2.md
+        number: 2
+        title: Ouverture de la partie II
+        status: redige
+      - id: chapitre-5
+        file: 07-ch05.md
+        number: 5
+        title: "Chapitre 5 — La boucle agentique : quand le modèle décide de l'étape suivante"
+        status: redige
+      - id: chapitre-6
+        file: 08-ch06.md
+        number: 6
+        title: "Chapitre 6 — Des outils écrits pour un modèle : contrat, erreurs et protocole MCP"
+        status: redige
+      - id: chapitre-7
+        file: 09-ch07.md
+        number: 7
+        title: "Chapitre 7 — Le droit d'agir : identité, validation humaine et confinement"
+        status: redige
+  - id: partie-3
+    title: Partie III — Garder le contexte utile
+    chapters:
+      - id: partie-3
+        file: 10-partie3.md
+        number: 3
+        title: Ouverture de la partie III
+        status: redige
+      - id: chapitre-8
+        file: 11-ch08.md
+        number: 8
+        title: "Chapitre 8 — Garder le fil : mémoire de travail et état de conversation"
+        status: redige
+      - id: chapitre-9
+        file: 12-ch09.md
+        number: 9
+        title: "Chapitre 9 — Doser : la divulgation progressive du contexte"
+        status: redige
+      - id: chapitre-10
+        file: 13-ch10.md
+        number: 10
+        title: "Chapitre 10 — Alléger : la compaction du contexte"
+        status: redige
+  - id: partie-4
+    title: Partie IV — Ce que l'agent lit
+    chapters:
+      - id: partie-4
+        file: 14-partie4.md
+        number: 4
+        title: Ouverture de la partie IV
+        status: redige
+      - id: chapitre-11
+        file: 15-ch11.md
+        number: 11
+        title: "Chapitre 11 — Se souvenir : la mémoire d'une conversation à l'autre"
+        status: redige
+      - id: chapitre-12
+        file: 16-ch12.md
+        number: 12
+        title: "Chapitre 12 — Savoir : répondre à partir de documents"
+        status: redige
+      - id: chapitre-13
+        file: 17-ch13.md
+        number: 13
+        title: "Chapitre 13 — Savoir faire : des procédures chargées à la demande"
+        status: redige
+      - id: chapitre-14
+        file: 18-ch14.md
+        number: 14
+        title: "Chapitre 14 — Lire sans obéir : se défendre contre l'injection de prompt"
+        status: redige
+  - id: partie-5
+    title: Partie V — Éprouver et maintenir
+    chapters:
+      - id: partie-5
+        file: 19-partie5.md
+        number: 5
+        title: Ouverture de la partie V
+        status: redige
+      - id: chapitre-15
+        file: 20-ch15.md
+        number: 15
+        title: "Chapitre 15 — Mesurer un système non déterministe : observer et évaluer"
+        status: redige
+      - id: chapitre-16
+        file: 21-ch16.md
+        number: 16
+        title: Chapitre 16 — Tenir quand une dépendance fait défaut
+        status: redige
+      - id: chapitre-17
+        file: 22-ch17.md
+        number: 17
+        title: Chapitre 17 — Construire le harness avec un agent de programmation
+        status: redige
+  - id: conclusion
+    title: Conclusion
+    chapters:
+      - id: conclusion
+        file: 23-conclusion.md
+        title: Conclusion — Ce qui tient quand les modèles changent
+        status: redige
+  - id: annexe-et-glossaire
+    title: Annexe et glossaire
+    chapters:
+      - id: annexe-a
+        file: 24-annexe-ateliers.md
+        number: A
+        title: Annexe A — Réaliser les ateliers
+        status: redige
+      - id: glossaire
+        file: 25-glossaire.md
+        title: Glossaire français-anglais
+        status: redige

@@ -1,0 +1,11 @@
+# Catégories d'annotation de ce livre : socle annotations/categories.base.yml + ajustements.
+# Proposition initiale, à valider.
+extends: base
+add:
+  - id: math
+    label: Formule ou calcul
+    color: "#4f46e5"
+    default_action: verify
+    description: Formule fausse ou mal notée, calcul à la main qui ne tombe pas juste, unité
+remove: []
+override: {}
