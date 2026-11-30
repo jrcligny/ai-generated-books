@@ -1,6 +1,6 @@
 # Review annotations: specification
 
-Status: draft, schema version `1.0`. Nothing in the annotation pipeline is implemented yet, except the reading view and the category loader in `tools/reader` (branch `feat/reader`). This document defines the format, the rules and the checks that the tooling and CI must follow.
+Status: draft, schema version `1.0`. Nothing in the annotation pipeline is implemented yet, except what `tools/reader` provides (branch `feat/reader`, PR #22): the reading view, the source map, the category loader and the category checks. This document defines the format, the rules and the checks that the tooling and CI must follow.
 
 Language: this specification, the JSON Schema and all technical documentation are in English. The books stay in French, so quoted text (`exact`, `prefix`, `suffix`) is French. Annotation comments (`body`, `acceptance_criteria`, `suggested_text`, thread replies) are editorial content and may be written in French.
 
@@ -9,7 +9,8 @@ Related files:
 - [`annotation-event.schema.json`](annotation-event.schema.json): JSON Schema (draft 2020-12) for one journal line
 - [`example.jsonl`](example.jsonl): sample journal on Chapter 2 of *Fondamentaux du Machine Learning*
 - [`../../annotations/categories.base.yml`](../../annotations/categories.base.yml): base list of annotation categories (on `feat/reader`)
-- [`../../tools/reader/README.md`](../../tools/reader/README.md): shared renderer, source map and reading view (on `feat/reader`)
+- [`../../tools/reader/SPEC.md`](../../tools/reader/SPEC.md): specification of the reader (renderer, source map, site URLs, endpoints, checks), on `feat/reader`
+- [`../../tools/reader/README.md`](../../tools/reader/README.md): reader commands and usage, on `feat/reader`
 
 ## 1. Purpose
 
@@ -25,7 +26,7 @@ The books in this repository are AI-generated. Human review produces remarks on 
 ### 1.1 Out of scope
 
 - The code of the annotation tool and of the workflow: this spec fixes their behavior, with pseudo-code where useful.
-- The look and feel of the reading view (shadcn/ui, light and dark themes): see `tools/reader`.
+- The look and feel of the reading view (shadcn/ui, light and dark themes): see [`tools/reader/SPEC.md`](../../tools/reader/SPEC.md).
 
 ## 2. Glossary
 
@@ -154,8 +155,8 @@ This is `normalizeSource` in `tools/reader/src/text.ts`. Positions are counted i
 
 Annotations are captured in the reading view of `tools/reader`, which renders the same HTML as the published site. The selection never produces an anchor on the HTML:
 
-1. Each page ships a `page.json` with `{ book, chapter, source, title, headings, sourceMap }`. Each leaf block of the HTML carries `data-sid`. The source map links each rendered character to a source character, in **UTF-16 code units** (`"unit": "utf16"`).
-2. The DOM selection is converted with `rangeToBlockOffsets` (`client/anchor.js`) into block offsets, then with `renderedRangeToSource` (`src/sourcemap.ts`) into a source range.
+1. Each page ships a `page.json` with `{ book, chapter, source, title, headings, sourceMap }`, at `/<book>/<piece>/page.json` under the site base path, where `<piece>` is the piece id of `<book>/book.yml`: `preface`, `part-1`, `chapter-2`, `conclusion`, `appendix-a`, `glossary` (reader SPEC §2.4 and §3). For example, Chapter 2 of *Fondamentaux du Machine Learning* is `/ai-generated-books/fondamentaux-machine-learning/chapter-2/page.json`. Each leaf block of the HTML carries `data-sid`. The source map links each rendered character to a source character, in **UTF-16 code units** (`"unit": "utf16"`).
+2. The DOM selection is converted with `rangeToBlockOffsets` (`client/anchor.js`, served as `/assets/anchor.js`) into block offsets, then with `renderedRangeToSource` (`src/sourcemap.ts`, served as `/assets/sourcemap.js`) into a source range.
 3. `renderedRangeToSource` returns both units: `start` and `end` in UTF-16, `startCp` and `endCp` in code points, and `exact` read from the source. The journal stores **`startCp` and `endCp`**. `prefix` and `suffix` are read from the normalized source, never from the DOM.
 4. To highlight an existing annotation, the tool converts its code-point positions back to UTF-16, then calls `sourceRangeToRendered`.
 
@@ -252,14 +253,14 @@ Resolution, as implemented by `resolveCategories` in `tools/reader/src/categorie
 4. Append `add`. Adding an existing id is an error. Each added category needs `id`, `label`, `color` and `default_action`.
 5. The resolved list must contain `structure`, `fact_check` and `example`. With `extends: none`, the book must add them back.
 
-The site publishes each resolved list as `<book>/categories.json`, which the capture form reads.
+The site publishes each resolved list at `/<book>/categories.json` (for example `/ai-generated-books/construire-coding-agent/categories.json`), `deprecated` flag included. The capture form will read it: the form does not exist yet (section 14, question 1).
 
 #### Retiring a category
 
 The journal cannot be rewritten, so a category used by any event cannot simply disappear:
 
 - Removing (or not re-adding after `extends: none`) a category that any event of the book's journals still uses makes the check **fail**.
-- To stop using a category, set `deprecated: true` (through `override` for a base category). Existing events stay valid. A `created` event added after the change with that category makes the check fail, and the capture form hides it.
+- To stop using a category, set `deprecated: true` (through `override` for a base category). Existing events stay valid. A `created` event added after the change with that category makes the check fail (`npm run check -- --base <ref>`, section 10.2). The capture form, once built, must hide deprecated categories.
 
 Current per-book additions on `feat/reader`, still proposals to be validated: `workshop` (*Construire un agent conversationnel*, gap between a chapter and the companion workshop repository), `listing` (*Construire un coding agent*, listing that does not run or does not match the text), `math` (*Fondamentaux du Machine Learning*, formula or calculation).
 
@@ -443,7 +444,7 @@ At creation, the tool refuses an ambiguous anchor: if `exact + prefix + suffix` 
 
 ### 9.6 Rename and deletion
 
-- **Rename.** `git diff --name-status -M50% <base_sha> HEAD -- <source>` (the equivalent of `git log --follow` over a range). The `aliases` of a chapter in `<book>/book.yml` (`feat/reader`) provide a second hint. If the source is renamed, the journal `.annotations/<old>.jsonl` must be renamed in the same commit: the tool does it (`git mv`), and CI fails if a source is renamed without its journal. The first re-anchoring after a rename carries `method: rename` and the new `source`, then algorithm 9.3 applies to the content.
+- **Rename.** `git diff --name-status -M50% <base_sha> HEAD -- <source>` (the equivalent of `git log --follow` over a range). The `aliases` of a piece in `<book>/book.yml` (former file names, reader SPEC §3) provide a second hint. If the source is renamed, the journal `.annotations/<old>.jsonl` must be renamed in the same commit: the tool does it (`git mv`), and CI fails if a source is renamed without its journal. The first re-anchoring after a rename carries `method: rename` and the new `source`, then algorithm 9.3 applies to the content.
 - **Deletion.** All open annotations of the source become `orphaned` (`method: deleted`). The journal stays in place until all of them are resolved (`obsolete`) or re-created elsewhere with `supersedes`. A journal without a source whose annotations are all resolved may be deleted: this is the only allowed file deletion.
 - **Merging or splitting chapters.** No special handling: annotations whose text moved to another file become `orphaned` and are re-created in the right journal with `supersedes`. The tool offers the re-creation when it finds the exact quote in another file of the same book.
 
@@ -485,7 +486,7 @@ on:
 1. **Schema.** Each line of each modified journal is validated against the JSON Schema. If the schema itself changes, all journals are revalidated.
 2. **Format.** Each line is reserialized (sorted keys, compact, UTF-8) and compared byte for byte with the original.
 3. **Append-only.** See section 10.3.
-4. **Categories.** For each book whose journals or category files changed, resolve the category list (section 6.1). Fail if the book file is invalid, if a protected category is missing, if any event uses a category absent from the resolved list, or if a `created` event added since the merge base uses a `deprecated` category. The first three checks already exist in `npm run check` of `tools/reader` (`checkAnnotationCategories`).
+4. **Categories.** For each book, resolve the category list (section 6.1). Fail if the book file is invalid, if a protected category is missing, if a `created` event uses a top-level `category` absent from the resolved list, or if a `created` event added since the merge base uses a `deprecated` category. All four checks exist in `tools/reader`: `npm run check -- --base <ref>` (or `READER_BASE_REF`), implemented by `getCategories` and `checkAnnotationCategories`. A `created` line counts as new when it is absent from the multiset of journal lines at `<ref>`, as in section 10.3. Without `--base`, the deprecated check is skipped. The reader workflow (`tools/reader/ci/reader.yml`) passes the merge base on pull requests and the previous commit on pushes to `main`.
 5. **Consistency.** `event_id` unique in the repository; every `annotation_id` refers to a `created`; `created` has `event_id == annotation_id`; valid transitions (section 7.2); `resolved` by a human; `reply_to`, `duplicate_of`, `supersedes` and `resolved_event_id` resolve; journal named after its source, and target inside the journal's source (except `_book.jsonl`); `style_rule` points to an existing heading of `STYLE.md`.
 6. **SHA.** Every `base_sha` exists in the repository. Every `resolved_in_sha` other than `pending` is an ancestor of `origin/main`.
 7. **Re-anchoring.** Algorithm of section 9 for the open annotations of sources modified between the pull request base and HEAD.
@@ -686,7 +687,10 @@ This data serves to evaluate the generation and rewrite prompts, and the judge i
 | `rangeToBlockOffsets`, `blockOffsetsToRange` (`client/anchor.js`) | DOM range ↔ block offsets |
 | `renderedRangeToSource`, `sourceRangeToRendered` (`src/sourcemap.ts`) | Block offsets ↔ source range (UTF-16 and code points) |
 | `normalizeSource` (`src/text.ts`) | Normalization of section 5.2 |
-| `getCategories`, `resolveCategories`, `checkAnnotationCategories` (`src/categories.ts`) | Resolved category list and category check |
+| `getCategories`, `resolveCategories`, `loadBaseCategories`, `checkAnnotationCategories` (`src/categories.ts`) | Resolved category list and category checks (section 10.2, step 4) |
+| `PROTECTED_CATEGORIES` (`src/categories.ts`) | `['structure', 'fact_check', 'example']`: removing one, or omitting one under `extends: none`, is an error |
+| `npm run check -- --base <ref>` (`src/cli/check.ts`) | Runs the reader checks, including the category checks; `--base` (or `READER_BASE_REF`) enables the deprecated-category check on new `created` events; exit code 1 on any issue |
+| `/<book>/<piece>/page.json`, `/<book>/categories.json` | Site endpoints used by the capture view (reader SPEC §2.4) |
 
 ### 13.2 To build: the `annot` tool
 
@@ -706,7 +710,7 @@ Expected libraries: diff-match-patch (available in Python and JavaScript), a ULI
 
 ## 14. Out of scope and open questions
 
-1. **Capture UI. Resolved.** Annotations are captured in the reading view of `tools/reader` (the same rendering as the published site), with @recogito/text-annotator for selection and highlighting. Recogito's own selectors, computed on the HTML, are not used: the DOM `Range` is converted with `rangeToBlockOffsets`, then `renderedRangeToSource` (section 5.2). Still to build: the capture form (category from `categories.json`, action, severity, criterion) and the local server that appends events to the journals.
+1. **Capture UI. Resolved.** Annotations are captured in the reading view of `tools/reader` (the same rendering as the published site), with @recogito/text-annotator for selection and highlighting. Recogito's own selectors, computed on the HTML, are not used: the DOM `Range` is converted with `rangeToBlockOffsets`, then `renderedRangeToSource` (section 5.2). Still to build: the capture form (category from `/<book>/categories.json`, hiding deprecated ones; action; severity; criterion) and the local server that appends events to the journals.
 2. **CI writes.** Push re-anchorings to pull request branches, or only offer them as an artifact? Proposed default: push.
 3. **Protected branch.** GitHub App or dedicated token for the post-merge maintenance pull request, and for pushing workflow files?
 4. **Thresholds.** `FUZZY_ACCEPT = 0.75` and the 80-code-point tolerance of the guard are starting points, to be calibrated on the first annotated chapters.
