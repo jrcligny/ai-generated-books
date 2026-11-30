@@ -1,0 +1,826 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jrcligny/ai-generated-books/docs/annotations/annotation-event.schema.json",
+  "title": "Événement du journal d'annotations de relecture",
+  "description": "Une ligne d'un fichier <livre>/.annotations/*.jsonl. Voir docs/annotations/SPEC.md.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "event_id",
+    "annotation_id",
+    "type",
+    "ts",
+    "actor"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "event_id": {
+      "$ref": "#/$defs/ulid"
+    },
+    "annotation_id": {
+      "$ref": "#/$defs/ulid"
+    },
+    "type": {
+      "enum": [
+        "created",
+        "commented",
+        "reanchored",
+        "status_changed",
+        "resolved",
+        "reopened",
+        "resolution_recorded"
+      ]
+    },
+    "ts": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339, en UTC (suffixe Z)."
+    },
+    "actor": {
+      "$ref": "#/$defs/actor"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "created"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/created"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "commented"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/commented"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "reanchored"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/reanchored"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "status_changed"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/status_changed"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "resolved"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/resolved"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "reopened"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/reopened"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "resolution_recorded"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/resolution_recorded"
+      }
+    }
+  ],
+  "unevaluatedProperties": false,
+  "$defs": {
+    "ulid": {
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "md_path": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*/[^/]+\\.md$",
+      "description": "Chemin du fichier source depuis la racine du dépôt, ex. fondamentaux-machine-learning/03-ch02.md."
+    },
+    "book": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "actor": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "human",
+            "ai",
+            "ci"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Login GitHub pour un humain, nom de l'outil pour l'IA ou la CI."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identifiant exact du modèle. Obligatoire si kind = ai."
+        }
+      },
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "ai"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "model"
+        ]
+      },
+      "additionalProperties": false
+    },
+    "quote_selector": {
+      "type": "object",
+      "description": "W3C Web Annotation TextQuoteSelector.",
+      "required": [
+        "type",
+        "exact",
+        "prefix",
+        "suffix"
+      ],
+      "properties": {
+        "type": {
+          "const": "TextQuoteSelector"
+        },
+        "exact": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "prefix": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "suffix": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false
+    },
+    "position_selector": {
+      "type": "object",
+      "description": "W3C Web Annotation TextPositionSelector, indicatif. Offsets en points de code Unicode sur le source .md normalisé (UTF-8, NFC, fins de ligne LF), à base_sha. end exclusif.",
+      "required": [
+        "type",
+        "start",
+        "end"
+      ],
+      "properties": {
+        "type": {
+          "const": "TextPositionSelector"
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "heading_path": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Titres Markdown englobants, du # au plus profond, texte brut sans les dièses."
+    },
+    "passage_target": {
+      "type": "object",
+      "required": [
+        "kind",
+        "source",
+        "selector"
+      ],
+      "properties": {
+        "kind": {
+          "const": "passage"
+        },
+        "source": {
+          "$ref": "#/$defs/md_path"
+        },
+        "selector": {
+          "type": "object",
+          "required": [
+            "quote",
+            "position"
+          ],
+          "properties": {
+            "quote": {
+              "$ref": "#/$defs/quote_selector"
+            },
+            "position": {
+              "$ref": "#/$defs/position_selector"
+            },
+            "heading_path": {
+              "$ref": "#/$defs/heading_path"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "section_target": {
+      "type": "object",
+      "required": [
+        "kind",
+        "source",
+        "heading_path"
+      ],
+      "properties": {
+        "kind": {
+          "const": "section"
+        },
+        "source": {
+          "$ref": "#/$defs/md_path"
+        },
+        "heading_path": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/heading_path"
+            },
+            {
+              "minItems": 1
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "chapter_target": {
+      "type": "object",
+      "required": [
+        "kind",
+        "source"
+      ],
+      "properties": {
+        "kind": {
+          "const": "chapter"
+        },
+        "source": {
+          "$ref": "#/$defs/md_path"
+        }
+      },
+      "additionalProperties": false
+    },
+    "book_target": {
+      "type": "object",
+      "required": [
+        "kind",
+        "book"
+      ],
+      "properties": {
+        "kind": {
+          "const": "book"
+        },
+        "book": {
+          "$ref": "#/$defs/book"
+        }
+      },
+      "additionalProperties": false
+    },
+    "file_target": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/passage_target"
+        },
+        {
+          "$ref": "#/$defs/section_target"
+        },
+        {
+          "$ref": "#/$defs/chapter_target"
+        }
+      ]
+    },
+    "created": {
+      "properties": {
+        "base_sha": {
+          "$ref": "#/$defs/sha"
+        },
+        "scope": {
+          "enum": [
+            "passage",
+            "section",
+            "chapter",
+            "book",
+            "cross_chapter"
+          ]
+        },
+        "target": {},
+        "targets": {},
+        "category": {
+          "enum": [
+            "style",
+            "clarify",
+            "deepen",
+            "cut",
+            "fact_check",
+            "consistency",
+            "structure",
+            "example",
+            "terminology"
+          ]
+        },
+        "action": {
+          "enum": [
+            "rewrite",
+            "replace",
+            "expand",
+            "condense",
+            "remove",
+            "add_example",
+            "move",
+            "verify",
+            "decide"
+          ]
+        },
+        "severity": {
+          "enum": [
+            "blocker",
+            "major",
+            "minor",
+            "nit"
+          ]
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptance_criteria": {
+          "type": "string",
+          "minLength": 1
+        },
+        "suggested_text": {
+          "type": "string"
+        },
+        "style_rule": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*/STYLE\\.md(#[a-z0-9-]+)?$",
+          "description": "Règle de STYLE.md enfreinte, ex. fondamentaux-machine-learning/STYLE.md#listes."
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]+$"
+          },
+          "uniqueItems": true
+        },
+        "supersedes": {
+          "$ref": "#/$defs/ulid"
+        }
+      },
+      "required": [
+        "base_sha",
+        "scope",
+        "category",
+        "action",
+        "severity",
+        "body"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "passage"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "target"
+            ],
+            "properties": {
+              "target": {
+                "$ref": "#/$defs/passage_target"
+              }
+            },
+            "not": {
+              "required": [
+                "targets"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "section"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "target"
+            ],
+            "properties": {
+              "target": {
+                "$ref": "#/$defs/section_target"
+              }
+            },
+            "not": {
+              "required": [
+                "targets"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "chapter"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "target"
+            ],
+            "properties": {
+              "target": {
+                "$ref": "#/$defs/chapter_target"
+              }
+            },
+            "not": {
+              "required": [
+                "targets"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "book"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "target"
+            ],
+            "properties": {
+              "target": {
+                "$ref": "#/$defs/book_target"
+              }
+            },
+            "not": {
+              "required": [
+                "targets"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "cross_chapter"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "targets"
+            ],
+            "properties": {
+              "targets": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "$ref": "#/$defs/file_target"
+                }
+              }
+            },
+            "not": {
+              "required": [
+                "target"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "replace"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "suggested_text"
+            ]
+          }
+        }
+      ]
+    },
+    "commented": {
+      "properties": {
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reply_to": {
+          "$ref": "#/$defs/ulid"
+        },
+        "verdict": {
+          "enum": [
+            "addressed",
+            "partially_addressed",
+            "not_addressed",
+            "needs_human"
+          ],
+          "description": "Réservé aux comptes rendus de réécriture et au juge IA."
+        },
+        "batch_id": {
+          "$ref": "#/$defs/ulid"
+        },
+        "commit_sha": {
+          "$ref": "#/$defs/sha"
+        }
+      },
+      "required": [
+        "body"
+      ]
+    },
+    "reanchored": {
+      "properties": {
+        "base_sha": {
+          "$ref": "#/$defs/sha"
+        },
+        "previous_base_sha": {
+          "$ref": "#/$defs/sha"
+        },
+        "anchor_state": {
+          "enum": [
+            "exact",
+            "drifted",
+            "orphaned"
+          ]
+        },
+        "method": {
+          "enum": [
+            "exact",
+            "whitespace",
+            "disambiguated",
+            "fuzzy",
+            "rename",
+            "deleted",
+            "manual"
+          ]
+        },
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "target_index": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Pour cross_chapter : index de la cible ré-ancrée."
+        },
+        "target": {
+          "$ref": "#/$defs/file_target"
+        }
+      },
+      "required": [
+        "base_sha",
+        "anchor_state",
+        "method"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "anchor_state": {
+                "enum": [
+                  "exact",
+                  "drifted"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "target",
+              "score"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "anchor_state": {
+                "const": "orphaned"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "target"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "status_changed": {
+      "properties": {
+        "from": {
+          "enum": [
+            "open",
+            "in_progress"
+          ]
+        },
+        "to": {
+          "enum": [
+            "open",
+            "in_progress"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "batch_id": {
+          "$ref": "#/$defs/ulid"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ]
+    },
+    "resolved": {
+      "properties": {
+        "resolution_type": {
+          "enum": [
+            "fixed",
+            "wontfix",
+            "obsolete",
+            "duplicate"
+          ]
+        },
+        "resolved_in_sha": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha"
+            },
+            {
+              "const": "pending"
+            }
+          ],
+          "description": "SHA du commit de main qui contient la correction (fixed) ou du texte examiné (autres types). 'pending' tant que la PR n'est pas fusionnée : la CI post-merge le complète par un événement resolution_recorded."
+        },
+        "pr": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "duplicate_of": {
+          "$ref": "#/$defs/ulid"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "resolution_type",
+        "resolved_in_sha"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "resolution_type": {
+                "const": "duplicate"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "duplicate_of"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "resolution_type": {
+                "const": "wontfix"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "note"
+            ]
+          }
+        }
+      ]
+    },
+    "reopened": {
+      "properties": {
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "reason"
+      ]
+    },
+    "resolution_recorded": {
+      "description": "Ajouté par la CI après fusion : matérialise le SHA d'une résolution 'pending'.",
+      "properties": {
+        "resolved_event_id": {
+          "$ref": "#/$defs/ulid"
+        },
+        "resolved_in_sha": {
+          "$ref": "#/$defs/sha"
+        },
+        "method": {
+          "enum": [
+            "pr_merge_commit",
+            "blame"
+          ]
+        },
+        "pr": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "resolved_event_id",
+        "resolved_in_sha",
+        "method"
+      ]
+    }
+  }
+}
