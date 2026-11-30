@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/jrcligny/ai-generated-books/docs/annotations/annotation-event.schema.json",
-  "title": "Événement du journal d'annotations de relecture",
-  "description": "Une ligne d'un fichier <livre>/.annotations/*.jsonl. Voir docs/annotations/SPEC.md.",
+  "title": "Review annotation journal event",
+  "description": "One line of a <book>/.annotations/*.jsonl file. See docs/annotations/SPEC.md. Category membership is not checked here: CI checks it against the book's resolved category list (SPEC section 6.1).",
   "type": "object",
   "required": [
     "schema_version",
@@ -36,7 +36,7 @@
     "ts": {
       "type": "string",
       "format": "date-time",
-      "description": "RFC 3339, en UTC (suffixe Z)."
+      "description": "RFC 3339, in UTC (Z suffix)."
     },
     "actor": {
       "$ref": "#/$defs/actor"
@@ -141,7 +141,7 @@
     "md_path": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9-]*/[^/]+\\.md$",
-      "description": "Chemin du fichier source depuis la racine du dépôt, ex. fondamentaux-machine-learning/03-ch02.md."
+      "description": "Source file path from the repository root, e.g. fondamentaux-machine-learning/03-ch02.md."
     },
     "book": {
       "type": "string",
@@ -164,12 +164,12 @@
         "id": {
           "type": "string",
           "minLength": 1,
-          "description": "Login GitHub pour un humain, nom de l'outil pour l'IA ou la CI."
+          "description": "GitHub login for a human, tool name for AI or CI."
         },
         "model": {
           "type": "string",
           "minLength": 1,
-          "description": "Identifiant exact du modèle. Obligatoire si kind = ai."
+          "description": "Exact model identifier. Required when kind = ai."
         }
       },
       "if": {
@@ -188,7 +188,7 @@
     },
     "quote_selector": {
       "type": "object",
-      "description": "W3C Web Annotation TextQuoteSelector.",
+      "description": "W3C Web Annotation TextQuoteSelector. Text is copied from the (French) book source.",
       "required": [
         "type",
         "exact",
@@ -217,7 +217,7 @@
     },
     "position_selector": {
       "type": "object",
-      "description": "W3C Web Annotation TextPositionSelector, indicatif. Offsets en points de code Unicode sur le source .md normalisé (UTF-8, NFC, fins de ligne LF), à base_sha. end exclusif.",
+      "description": "W3C Web Annotation TextPositionSelector, indicative. Offsets in Unicode code points on the normalized .md source (UTF-8, NFC, LF line endings) at base_sha. end is exclusive. Tools that work in UTF-16 (the tools/reader source map) convert before writing.",
       "required": [
         "type",
         "start",
@@ -244,7 +244,7 @@
         "type": "string",
         "minLength": 1
       },
-      "description": "Titres Markdown englobants, du # au plus profond, texte brut sans les dièses."
+      "description": "Enclosing Markdown headings, from # to the deepest, plain text without the hash signs."
     },
     "passage_target": {
       "type": "object",
@@ -371,17 +371,9 @@
         "target": {},
         "targets": {},
         "category": {
-          "enum": [
-            "style",
-            "clarify",
-            "deepen",
-            "cut",
-            "fact_check",
-            "consistency",
-            "structure",
-            "example",
-            "terminology"
-          ]
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "description": "Category id from the book's resolved category list (annotations/categories.base.yml + <book>/annotation-categories.yml). Membership is checked by CI, not by this schema."
         },
         "action": {
           "enum": [
@@ -406,7 +398,8 @@
         },
         "body": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Editorial remark. May be written in French."
         },
         "acceptance_criteria": {
           "type": "string",
@@ -418,7 +411,7 @@
         "style_rule": {
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9-]*/STYLE\\.md(#[a-z0-9-]+)?$",
-          "description": "Règle de STYLE.md enfreinte, ex. fondamentaux-machine-learning/STYLE.md#listes."
+          "description": "STYLE.md rule concerned, e.g. fondamentaux-machine-learning/STYLE.md#listes."
         },
         "tags": {
           "type": "array",
@@ -597,7 +590,7 @@
             "not_addressed",
             "needs_human"
           ],
-          "description": "Réservé aux comptes rendus de réécriture et au juge IA."
+          "description": "Reserved for rewrite reports and the AI judge."
         },
         "batch_id": {
           "$ref": "#/$defs/ulid"
@@ -644,7 +637,7 @@
         "target_index": {
           "type": "integer",
           "minimum": 0,
-          "description": "Pour cross_chapter : index de la cible ré-ancrée."
+          "description": "For cross_chapter: index of the re-anchored target."
         },
         "target": {
           "$ref": "#/$defs/file_target"
@@ -737,7 +730,7 @@
               "const": "pending"
             }
           ],
-          "description": "SHA du commit de main qui contient la correction (fixed) ou du texte examiné (autres types). 'pending' tant que la PR n'est pas fusionnée : la CI post-merge le complète par un événement resolution_recorded."
+          "description": "SHA of the main commit that contains the fix (fixed) or the examined text (other types). 'pending' until the pull request is merged: post-merge CI completes it with a resolution_recorded event."
         },
         "pr": {
           "type": "integer",
@@ -797,7 +790,7 @@
       ]
     },
     "resolution_recorded": {
-      "description": "Ajouté par la CI après fusion : matérialise le SHA d'une résolution 'pending'.",
+      "description": "Appended by CI after merge: records the SHA of a 'pending' resolution.",
       "properties": {
         "resolved_event_id": {
           "$ref": "#/$defs/ulid"

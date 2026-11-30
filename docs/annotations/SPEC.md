@@ -1,484 +1,586 @@
-# Annotations de relecture : spécification
+# Review annotations: specification
 
-Statut : brouillon, version de schéma `1.0`. Rien n'est implémenté : ce document décrit le format, les règles et les contrôles que l'outillage et la CI devront respecter.
+Status: draft, schema version `1.0`. Nothing in the annotation pipeline is implemented yet, except the reading view and the category loader in `tools/reader` (branch `feat/reader`). This document defines the format, the rules and the checks that the tooling and CI must follow.
 
-Fichiers liés :
+Language: this specification, the JSON Schema and all technical documentation are in English. The books stay in French, so quoted text (`exact`, `prefix`, `suffix`) is French. Annotation comments (`body`, `acceptance_criteria`, `suggested_text`, thread replies) are editorial content and may be written in French.
 
-- [`annotation-event.schema.json`](annotation-event.schema.json) : JSON Schema (draft 2020-12) d'une ligne de journal
-- [`example.jsonl`](example.jsonl) : journal d'exemple sur le Chapitre 2 de *Fondamentaux du Machine Learning*
+Related files:
 
-## 1. Objet
+- [`annotation-event.schema.json`](annotation-event.schema.json): JSON Schema (draft 2020-12) for one journal line
+- [`example.jsonl`](example.jsonl): sample journal on Chapter 2 of *Fondamentaux du Machine Learning*
+- [`../../annotations/categories.base.yml`](../../annotations/categories.base.yml): base list of annotation categories (on `feat/reader`)
+- [`../../tools/reader/README.md`](../../tools/reader/README.md): shared renderer, source map and reading view (on `feat/reader`)
 
-Les livres de ce dépôt sont générés par IA. La relecture humaine produit des remarques de style, de clarté, de fond et de structure. Ce système les enregistre de façon à ce que :
+## 1. Purpose
 
-1. Chaque remarque reste attachée au **passage** qu'elle vise, et non à un numéro de ligne, pour qu'une modification ailleurs dans le fichier ne la déplace pas ni ne l'invalide.
-2. Les remarques soient stockées en **JSONL** versionné avec les chapitres.
-3. Chaque remarque porte une **catégorie** issue d'une liste fermée.
-4. Une remarque résolue indique le **SHA du commit** qui la traite.
-5. À chaque modification d'un chapitre, un **check CI** vérifie que les remarques encore ouvertes pointent toujours vers un texte valide.
-6. Les remarques ouvertes puissent être transmises telles quelles à une IA chargée de réécrire, puis vérifiées, sans qu'elle déborde des passages annotés.
+The books in this repository are AI-generated. Human review produces remarks on style, clarity, depth and structure. This system records them so that:
 
-### 1.1 Hors du champ de cette spec
+1. Each remark stays attached to the **passage** it targets, not to a line number, so that an edit elsewhere in the file neither moves nor invalidates it.
+2. Remarks are stored as **JSONL**, versioned alongside the chapters.
+3. Each remark carries a **category** from the book's closed list of categories (section 6.1).
+4. A resolved remark records the **SHA of the commit** that addresses it.
+5. Whenever a chapter changes, a **CI check** verifies that the remarks still open point to valid text.
+6. Open remarks can be handed as-is to an AI that rewrites the text, then verified, without the AI editing outside the annotated passages.
 
-- L'interface de saisie des annotations (voir la section 14)
-- Le code de l'outil et du workflow : la spec en fixe le comportement, avec du pseudo-code quand c'est utile
+### 1.1 Out of scope
 
-## 2. Vocabulaire
+- The code of the annotation tool and of the workflow: this spec fixes their behavior, with pseudo-code where useful.
+- The look and feel of the reading view (shadcn/ui, light and dark themes): see `tools/reader`.
 
-| Terme | Sens |
+## 2. Glossary
+
+| Term | Meaning |
 |---|---|
-| Source | Fichier Markdown d'un chapitre, ex. `fondamentaux-machine-learning/03-ch02.md` |
-| Annotation | Une remarque de relecture, identifiée par un ULID, avec sa cible, sa catégorie et son fil de commentaires |
-| Événement | Une ligne du journal : création, commentaire, ré-ancrage, changement de statut, résolution, réouverture |
-| Journal | Fichier JSONL, en ajout seul, qui contient les événements |
-| Projection | État courant d'une annotation, calculé en rejouant ses événements |
-| Ancre | Ce qui relie une annotation à son texte : citation exacte, contexte, position indicative, chemin de titres, `base_sha` |
-| `base_sha` | Commit auquel l'ancre a été posée ou ré-ancrée pour la dernière fois |
-| Lot | Ensemble d'annotations envoyées ensemble à l'IA pour une réécriture |
+| Source | Markdown file of a chapter, e.g. `fondamentaux-machine-learning/03-ch02.md` |
+| Annotation | One review remark, identified by a ULID, with its target, category and comment thread |
+| Event | One journal line: creation, comment, re-anchoring, status change, resolution, reopening |
+| Journal | Append-only JSONL file holding events |
+| Projection | Current state of an annotation, computed by replaying its events |
+| Anchor | What ties an annotation to its text: exact quote, context, indicative position, heading path, `base_sha` |
+| `base_sha` | Commit at which the anchor was last placed or re-anchored |
+| Batch | Set of annotations sent together to the AI for one rewrite |
+| Resolved category list | Categories available in one book: the base list modified by the book's file (section 6.1) |
 
-## 3. Organisation des fichiers
+## 3. File layout
 
 ```text
-<livre>/
+annotations/
+  categories.base.yml          ← base category list shared by all books
+<book>/
   02-ch01.md
   03-ch02.md
   STYLE.md
+  annotation-categories.yml    ← per-book changes to the base list (optional)
   .annotations/
-    02-ch01.jsonl      ← annotations dont les cibles sont dans 02-ch01.md
+    02-ch01.jsonl              ← annotations whose targets are in 02-ch01.md
     03-ch02.jsonl
-    _book.jsonl        ← portées book et cross_chapter
+    _book.jsonl                ← book and cross_chapter scopes
 docs/annotations/
   SPEC.md
   annotation-event.schema.json
-.gitattributes          ← **/.annotations/*.jsonl merge=union
+.gitattributes                  ← **/.annotations/*.jsonl merge=union
 .github/workflows/annotations.yml
 ```
 
-### 3.1 Un journal par chapitre
+### 3.1 One journal per chapter
 
-Choix retenu : **un fichier JSONL par fichier source**, même nom de base, dans un dossier `.annotations/` à la racine du livre. Les portées `book` et `cross_chapter` vont dans `<livre>/.annotations/_book.jsonl`.
+Decision: **one JSONL file per source file**, with the same base name, in a `.annotations/` folder at the root of the book. The `book` and `cross_chapter` scopes go to `<book>/.annotations/_book.jsonl`.
 
-Raisons :
+Rationale:
 
-- Les conflits de fusion naissent quand deux branches ajoutent des lignes à la fin du même fichier. Un journal par chapitre limite ce cas aux branches qui relisent le même chapitre. Un journal par livre provoquerait un conflit dès que deux chapitres du même livre sont relus en parallèle.
-- La CI ne relit que les journaux des sources modifiées. Le coût du check suit la taille du diff, pas celle du livre.
-- Le journal se lit à côté du chapitre et se déplace avec lui (section 9.6).
-- Le dossier commence par un point pour ne pas apparaître dans les listes de chapitres ni dans les outils qui parcourent `*.md`.
+- Merge conflicts happen when two branches append lines to the end of the same file. One journal per chapter limits this to branches that review the same chapter. One journal per book would conflict as soon as two chapters of the same book are reviewed in parallel.
+- CI only reads the journals of modified sources. The cost of the check follows the size of the diff, not the size of the book.
+- The journal sits next to its chapter and moves with it (section 9.6).
+- The folder name starts with a dot so it does not show up in chapter listings or in tools that walk `*.md`.
 
-Un journal par annotation (un fichier chacun) supprimerait tout conflit, mais disperserait des milliers de petits fichiers et rendrait la lecture humaine pénible. Il n'est pas retenu.
+One file per annotation would remove all conflicts, but would scatter thousands of small files and make human reading painful. It is not retained.
 
-### 3.2 Fusion sans conflit
+### 3.2 Conflict-free merges
 
-Le journal étant en ajout seul, les deux côtés d'un conflit sont toujours à garder. Le dépôt déclare le pilote de fusion `union`, intégré à Git :
+Since the journal is append-only, both sides of a conflict must always be kept. The repository declares Git's built-in `union` merge driver:
 
 ```gitattributes
 **/.annotations/*.jsonl merge=union
 ```
 
-Avec `union`, Git garde les lignes des deux branches sans marqueur de conflit. L'ordre des lignes n'est alors plus chronologique : c'est sans effet, car la projection trie les événements par `event_id` (section 7.3). Le check d'ajout seul (section 10.3) est conçu pour tolérer cet entrelacement.
+With `union`, Git keeps the lines of both branches without conflict markers. Line order is then no longer chronological. This has no effect, because the projection sorts events by `event_id` (section 7.3). The append-only check (section 10.3) is designed to tolerate this interleaving.
 
 > **Warning**
 >
-> `merge=union` ne s'applique pas aux fusions faites dans l'interface GitHub, qui refuse les conflits. Une PR en conflit sur un journal se met à jour localement (`git merge main`) ou via l'outil (`annot sync`), qui applique la même règle.
+> `merge=union` does not apply to merges made in the GitHub web interface, which refuses conflicts. A pull request that conflicts on a journal is updated locally (`git merge main`) or through the tool (`annot sync`), which applies the same rule.
 
-## 4. Format du journal
+## 4. Journal format
 
-### 4.1 Règles de ligne
+### 4.1 Line rules
 
-1. Une ligne = un événement = un objet JSON, terminé par `\n`.
-2. Encodage UTF-8, sans BOM, caractères non ASCII écrits tels quels (pas d'échappement `\u00e9`).
-3. Clés triées par ordre lexicographique à tous les niveaux, séparateurs compacts (`,` et `:` sans espace). Une ligne est donc sérialisée de façon unique : deux outils produisent les mêmes octets pour le même événement.
-4. Pas de ligne vide, pas de commentaire.
-5. **Aucune ligne existante n'est modifiée ni supprimée.** Corriger une erreur, c'est ajouter un événement. La CI le vérifie (section 10.3).
-6. Toute ligne valide contre [`annotation-event.schema.json`](annotation-event.schema.json).
+1. One line = one event = one JSON object, terminated by `\n`.
+2. UTF-8 encoding, no BOM, non-ASCII characters written as-is (no `\u00e9` escapes).
+3. Keys sorted lexicographically at every level, compact separators (`,` and `:` without spaces). Each event therefore has exactly one serialization: two tools produce the same bytes for the same event.
+4. No blank line, no comment.
+5. **No existing line is ever modified or deleted.** Fixing a mistake means appending an event. CI enforces this (section 10.3).
+6. Every line validates against [`annotation-event.schema.json`](annotation-event.schema.json).
 
-Les humains n'écrivent pas ces lignes à la main : l'outil les produit (section 13). La règle 5 vaut pour tous les auteurs. Les événements que la CI ou l'outil ajoutent d'eux-mêmes (`reanchored`, `resolution_recorded`) sont eux aussi des ajouts.
+Humans do not write these lines by hand: the tool produces them (section 13). Rule 5 applies to every author. The events that CI or the tool append on their own (`reanchored`, `resolution_recorded`) are appends too.
 
-### 4.2 Enveloppe commune
+### 4.2 Common envelope
 
-| Champ | Type | Règle |
+| Field | Type | Rule |
 |---|---|---|
-| `schema_version` | `"1.0"` | Version du schéma. Un changement incompatible incrémente la majeure. |
-| `event_id` | ULID | Unique dans le dépôt, monotone chez un même auteur. Sert d'ordre total. |
-| `annotation_id` | ULID | Annotation concernée. Pour `created`, égal à `event_id`. |
-| `type` | énum | `created`, `commented`, `reanchored`, `status_changed`, `resolved`, `reopened`, `resolution_recorded` |
-| `ts` | date-time | RFC 3339 en UTC (`Z`). Informatif : l'ordre fait foi par `event_id`. |
-| `actor` | objet | `{kind: human|ai|ci, id, model?}`. `model` obligatoire si `kind = ai`. |
+| `schema_version` | `"1.0"` | Schema version. An incompatible change bumps the major version. |
+| `event_id` | ULID | Unique in the repository, monotonic per author. Provides a total order. |
+| `annotation_id` | ULID | Annotation concerned. For `created`, equal to `event_id`. |
+| `type` | enum | `created`, `commented`, `reanchored`, `status_changed`, `resolved`, `reopened`, `resolution_recorded` |
+| `ts` | date-time | RFC 3339 in UTC (`Z`). Informational: `event_id` defines the order. |
+| `actor` | object | `{kind: human|ai|ci, id, model?}`. `model` is required when `kind = ai`. |
 
-### 4.3 Types d'événements
+### 4.3 Event types
 
-| Type | Qui l'écrit | Champs propres |
+| Type | Written by | Specific fields |
 |---|---|---|
-| `created` | Humain ou IA | `base_sha`, `scope`, `target` ou `targets`, `category`, `action`, `severity`, `body`, et en option `acceptance_criteria`, `suggested_text`, `style_rule`, `tags`, `supersedes` |
-| `commented` | Humain ou IA | `body`, et en option `reply_to` (event_id), `verdict`, `batch_id`, `commit_sha` |
-| `reanchored` | CI, outil ou humain | `base_sha`, `anchor_state` (`exact`, `drifted`, `orphaned`), `method`, `score`, `target` (sauf `orphaned`), `previous_base_sha`, `target_index` (cross_chapter) |
-| `status_changed` | Outil ou humain | `from`, `to` (`open`, `in_progress`), `reason`, `batch_id` |
-| `resolved` | **Humain** | `resolution_type`, `resolved_in_sha` (SHA ou `pending`), `pr`, `duplicate_of`, `note` |
-| `reopened` | Humain | `reason` |
+| `created` | Human or AI | `base_sha`, `scope`, `target` or `targets`, `category`, `action`, `severity`, `body`, and optionally `acceptance_criteria`, `suggested_text`, `style_rule`, `tags`, `supersedes` |
+| `commented` | Human or AI | `body`, and optionally `reply_to` (event_id), `verdict`, `batch_id`, `commit_sha` |
+| `reanchored` | CI, tool or human | `base_sha`, `anchor_state` (`exact`, `drifted`, `orphaned`), `method`, `score`, `target` (except `orphaned`), `previous_base_sha`, `target_index` (cross_chapter) |
+| `status_changed` | Tool or human | `from`, `to` (`open`, `in_progress`), `reason`, `batch_id` |
+| `resolved` | **Human** | `resolution_type`, `resolved_in_sha` (SHA or `pending`), `pr`, `duplicate_of`, `note` |
+| `reopened` | Human | `reason` |
 | `resolution_recorded` | CI | `resolved_event_id`, `resolved_in_sha`, `method`, `pr` |
 
-`resolution_recorded` complète la liste initiale : c'est l'événement qui matérialise le SHA d'une résolution posée avant la fusion (section 8).
+`resolution_recorded` records the SHA of a resolution made before merge (section 8).
 
-## 5. Ancrage
+There is no event that changes the category of an existing annotation. To recategorize, resolve the annotation as `duplicate` of a new one created with the right category (see question 8 in section 14).
 
-### 5.1 Principe
+## 5. Anchoring
 
-L'ancrage suit le modèle [W3C Web Annotation](https://www.w3.org/TR/annotation-model/#selectors), celui qu'utilise Hypothesis. La citation fait foi, la position n'est qu'un indice :
+### 5.1 Principle
 
-- `TextQuoteSelector` : `exact` (le passage), `prefix` et `suffix` (contexte de **32 points de code** de part et d'autre, moins au bord du fichier)
-- `TextPositionSelector` : `start`, `end` (exclusif), indicatifs
-- `heading_path` : titres englobants, du `#` au plus profond, texte brut sans les dièses
-- `base_sha` : commit auquel ces valeurs sont exactes
+Anchoring follows the [W3C Web Annotation](https://www.w3.org/TR/annotation-model/#selectors) model, the one Hypothesis uses. The quote is authoritative. The position is only a hint.
 
-Aucun numéro de ligne n'est stocké. Une ligne ajoutée plus haut décale les positions, mais la citation reste trouvable et la CI met les positions à jour.
+- `TextQuoteSelector`: `exact` (the passage), `prefix` and `suffix` (context of **32 code points** on each side, fewer at the edges of the file)
+- `TextPositionSelector`: `start`, `end` (exclusive), indicative
+- `heading_path`: enclosing headings, from `#` to the deepest, plain text without the hash signs
+- `base_sha`: commit at which these values are exact
 
-### 5.2 Texte de référence
+No line number is stored. A line added above shifts the positions, but the quote can still be found and CI updates the positions.
 
-Toutes les positions et citations portent sur le **source Markdown brut** (pas sur le HTML rendu), après normalisation :
+### 5.2 Reference text and capture from the rendered view
 
-1. Décodage UTF-8
-2. Fins de ligne converties en `\n`
-3. Normalisation Unicode NFC
+All positions and quotes refer to the **raw Markdown source** (not to the rendered HTML), after normalization:
 
-Les positions sont comptées en **points de code Unicode** (indices de chaîne Python). Un outil JavaScript, qui compte en unités UTF-16, convertit avant d'écrire.
+1. UTF-8 decoding
+2. Line endings converted to `\n`
+3. Unicode NFC normalization
 
-Le `heading_path` ignore les lignes `#` situées dans un bloc de code clôturé (```` ``` ````), y compris dans les blocs Mermaid.
+This is `normalizeSource` in `tools/reader/src/text.ts`. Positions are counted in **Unicode code points** (Python string indices).
 
-### 5.3 Longueur de citation
+Annotations are captured in the reading view of `tools/reader`, which renders the same HTML as the published site. The selection never produces an anchor on the HTML:
 
-- `exact` contient au moins 12 points de code, ou bien `prefix` et `suffix` non vides. L'outil étend automatiquement une sélection d'un seul mot.
-- `exact` contient au plus 2 000 points de code. Au-delà, la remarque porte sur une section : `scope = section`.
+1. Each page ships a `page.json` with `{ book, chapter, source, title, headings, sourceMap }`. Each leaf block of the HTML carries `data-sid`. The source map links each rendered character to a source character, in **UTF-16 code units** (`"unit": "utf16"`).
+2. The DOM selection is converted with `rangeToBlockOffsets` (`client/anchor.js`) into block offsets, then with `renderedRangeToSource` (`src/sourcemap.ts`) into a source range.
+3. `renderedRangeToSource` returns both units: `start` and `end` in UTF-16, `startCp` and `endCp` in code points, and `exact` read from the source. The journal stores **`startCp` and `endCp`**. `prefix` and `suffix` are read from the normalized source, never from the DOM.
+4. To highlight an existing annotation, the tool converts its code-point positions back to UTF-16, then calls `sourceRangeToRendered`.
 
-### 5.4 Portées
+The conversion is mandatory even though the books contain no character outside the Basic Multilingual Plane today, where both units coincide. A quote that crosses emphasis contains the Markdown marks (`*term*`), like the source. Mermaid diagrams are annotated on their source (`pre.mermaid-src`), not in the SVG.
 
-| `scope` | Cible | Journal | Usage |
+The `heading_path` ignores `#` lines inside fenced code blocks (```` ``` ````), including Mermaid blocks.
+
+### 5.3 Quote length
+
+- `exact` has at least 12 code points, or else non-empty `prefix` and `suffix`. The tool automatically extends a single-word selection.
+- `exact` has at most 2,000 code points. Beyond that, the remark targets a section: `scope = section`.
+
+### 5.4 Scopes
+
+| `scope` | Target | Journal | Use |
 |---|---|---|---|
-| `passage` | `target` : `kind: passage`, `source`, `selector` | Celui de la source | Une phrase, un paragraphe, un bloc |
-| `section` | `target` : `kind: section`, `source`, `heading_path` | Celui de la source | « Cette section manque d'un exemple » |
-| `chapter` | `target` : `kind: chapter`, `source` | Celui de la source | « Le chapitre arrive trop vite à la forme close » |
-| `book` | `target` : `kind: book`, `book` | `_book.jsonl` | « Le livre n'explique jamais pourquoi scikit-learn » |
-| `cross_chapter` | `targets` : liste d'au moins deux cibles passage, section ou chapter | `_book.jsonl` | « Le concept est utilisé au Ch. 3, défini au Ch. 5 » |
+| `passage` | `target`: `kind: passage`, `source`, `selector` | The source's | A sentence, a paragraph, a block |
+| `section` | `target`: `kind: section`, `source`, `heading_path` | The source's | "This section lacks an example" |
+| `chapter` | `target`: `kind: chapter`, `source` | The source's | "The chapter rushes to the closed form" |
+| `book` | `target`: `kind: book`, `book` | `_book.jsonl` | "The book never explains why scikit-learn" |
+| `cross_chapter` | `targets`: list of at least two passage, section or chapter targets | `_book.jsonl` | "The concept is used in Ch. 3, defined in Ch. 5" |
 
-Une remarque de profondeur ne doit pas être forcée sur un passage arbitraire : on choisit la portée la plus étroite qui reste honnête.
+A depth remark must not be forced onto an arbitrary passage: choose the narrowest scope that stays honest.
 
-## 6. Taxonomie
+## 6. Taxonomy
 
-### 6.1 Catégories (liste fermée)
+### 6.1 Categories: a closed list per book
 
-| `category` | Libellé | Quand |
+Each book has its own closed list of categories, built from a shared base. The list lives in configuration files, not in the JSON Schema: adding a category is **not** a schema change. The schema only checks the shape of a category id (`^[a-z][a-z0-9_]*$`). CI checks that the id belongs to the book's resolved list (section 10.2).
+
+#### Base list
+
+`annotations/categories.base.yml`:
+
+```yaml
+categories:
+  - id: clarify
+    label: Clarify
+    label_fr: À éclaircir
+    color: "#2563eb"
+    default_action: rewrite
+    description: The target reader does not understand; opaque metaphor, logical leap
+```
+
+| Field | Required | Rule |
 |---|---|---|
-| `style` | Style | Voix, registre, typographie, accord, règle de `STYLE.md` |
-| `clarify` | À éclaircir | Le lecteur visé ne comprend pas ; métaphore opaque, saut logique |
-| `deepen` | Approfondir | Juste mais trop court ; manque le « pourquoi » ou une limite |
-| `cut` | Couper | Redondant, hors sujet, remplissage |
-| `fact_check` | Vérifier un fait | Chiffre, citation, sortie de code, référence douteuse |
-| `consistency` | Incohérence | Contradiction avec un autre passage, un autre chapitre ou le glossaire |
-| `structure` | Structure | Ordre des idées, découpage en sections, place d'un encadré |
-| `example` | Manque d'exemple | Notion abstraite sans exemple, figure ou exercice |
-| `terminology` | Terminologie | Terme mal choisi, non défini, absent du glossaire |
+| `id` | Yes | `^[a-z][a-z0-9_]*$`, English, stable. Stored in the journal. |
+| `label` | Yes | English label shown in the UI |
+| `label_fr` | No | French label, for prompts and French-speaking reviewers |
+| `color` | Yes | Hex color used to highlight the passage |
+| `default_action` | Yes | One of the actions of section 6.2, preselected in the capture form |
+| `description` | No | When to use the category, in English. Shown as help in the UI and passed to the AI. |
+| `deprecated` | No | `true`: kept for existing events, refused for new annotations |
 
-Ajouter une catégorie est un changement de schéma (version mineure). Il n'y a pas de catégorie « autre » : une remarque inclassable est le signe d'une catégorie manquante, à discuter.
+Base categories:
 
-### 6.2 Actions attendues
+| `id` | `label` | `label_fr` | When | Removable |
+|---|---|---|---|---|
+| `style` | Style | Style | Voice, register, typography, agreement, a `STYLE.md` rule | Yes |
+| `clarify` | Clarify | À éclaircir | The target reader does not understand; opaque metaphor, logical leap | Yes |
+| `deepen` | Deepen | Approfondir | Correct but too short; the "why" or a limit is missing | Yes |
+| `cut` | Cut | Couper | Redundant, off topic, filler | Yes |
+| `fact_check` | Fact check | Vérifier un fait | Doubtful number, quote, code output or reference | **No** |
+| `consistency` | Inconsistency | Incohérence | Contradicts another passage, another chapter or the glossary | Yes |
+| `structure` | Structure | Structure | Order of ideas, sectioning, placement of a callout | **No** |
+| `example` | Missing example | Manque d'exemple | Abstract notion without an example, figure or exercise | **No** |
+| `terminology` | Terminology | Terminologie | Poorly chosen term, undefined, missing from the glossary | Yes |
 
-| `action` | Libellé | Ce que l'IA fait |
+`structure`, `fact_check` and `example` cannot be removed: the scope guard (section 11.7) relies on them to allow edits to headings, code blocks and Mermaid diagrams. A book may relabel them with `override`, not remove them.
+
+#### Per-book file
+
+`<book>/annotation-categories.yml` (optional; without it, the book uses the base list as-is):
+
+```yaml
+extends: base            # or none
+add:
+  - id: math
+    label: Formula or calculation
+    label_fr: Formule ou calcul
+    color: "#4f46e5"
+    default_action: verify
+    description: Wrong or badly written formula, hand calculation that does not add up, unit
+remove: [cut]
+override:
+  style: { label: O'Reilly style }
+```
+
+Resolution, as implemented by `resolveCategories` in `tools/reader/src/categories.ts`:
+
+1. Start from the base list, or from an empty list if `extends: none`.
+2. Apply `remove`. Removing an unknown id is an error.
+3. Apply `override` (any field except `id`). Overriding an unknown or removed id is an error.
+4. Append `add`. Adding an existing id is an error. Each added category needs `id`, `label`, `color` and `default_action`.
+5. The resolved list must contain `structure`, `fact_check` and `example`. With `extends: none`, the book must add them back.
+
+The site publishes each resolved list as `<book>/categories.json`, which the capture form reads.
+
+#### Retiring a category
+
+The journal cannot be rewritten, so a category used by any event cannot simply disappear:
+
+- Removing (or not re-adding after `extends: none`) a category that any event of the book's journals still uses makes the check **fail**.
+- To stop using a category, set `deprecated: true` (through `override` for a base category). Existing events stay valid. A `created` event added after the change with that category makes the check fail, and the capture form hides it.
+
+Current per-book additions on `feat/reader`, still proposals to be validated: `workshop` (*Construire un agent conversationnel*, gap between a chapter and the companion workshop repository), `listing` (*Construire un coding agent*, listing that does not run or does not match the text), `math` (*Fondamentaux du Machine Learning*, formula or calculation).
+
+### 6.2 Expected actions
+
+| `action` | What the AI does |
+|---|---|
+| `rewrite` | Rephrase the passage |
+| `replace` | Apply `suggested_text` (required), possibly adjusted |
+| `expand` | Add content at the same place |
+| `condense` | Say the same thing in fewer words |
+| `remove` | Remove the passage and reconnect the text |
+| `add_example` | Add an example, figure or exercise at this place |
+| `move` | Move the content (section scope or wider) |
+| `verify` | Check, fix if needed, and explain |
+| `decide` | No rewrite: a question for the author; the AI answers in the thread |
+
+The category says **what is wrong**. The action says **what is expected**. They are kept separate so the prompt is deterministic. The action list is closed and part of the schema.
+
+### 6.3 Severity
+
+| `severity` | Meaning | Effect |
 |---|---|---|
-| `rewrite` | Réécrire | Reformuler le passage |
-| `replace` | Remplacer | Appliquer `suggested_text` (obligatoire), éventuellement ajusté |
-| `expand` | Développer | Ajouter du contenu au même endroit |
-| `condense` | Resserrer | Dire la même chose plus court |
-| `remove` | Supprimer | Retirer le passage et raccorder le texte |
-| `add_example` | Ajouter un exemple | Exemple, figure ou exercice à cet endroit |
-| `move` | Déplacer | Changer la place du contenu (portée section ou plus) |
-| `verify` | Vérifier | Contrôler, corriger si besoin, et justifier |
-| `decide` | Trancher | Aucune réécriture : question à l'auteur, l'IA répond dans le fil |
+| `blocker` | Wrong or misleading | Must be resolved before publication |
+| `major` | Clearly hinders understanding | Handled in the next batch |
+| `minor` | Improves reading | Handled when a batch touches the area |
+| `nit` | Detail | Grouped, never a batch on its own |
 
-La catégorie dit **ce qui ne va pas**, l'action dit **ce qu'on attend**. Les deux sont séparées pour que le prompt soit déterministe.
+### 6.4 Optional fields
 
-### 6.3 Sévérité
-
-| `severity` | Sens | Effet |
-|---|---|---|
-| `blocker` | Faux ou trompeur | Doit être résolu avant publication |
-| `major` | Gêne nettement la compréhension | Traité dans le prochain lot |
-| `minor` | Améliore la lecture | Traité si un lot touche la zone |
-| `nit` | Détail | Regroupé, jamais un lot à lui seul |
-
-### 6.4 Champs facultatifs
-
-- `acceptance_criteria` : critère vérifiable par le juge (« un lecteur sans bagage en algèbre linéaire comprend pourquoi l'inverse apparaît »)
-- `suggested_text` : texte proposé, obligatoire avec `action = replace`
-- `style_rule` : règle de `STYLE.md` concernée, sous la forme `<livre>/STYLE.md#<ancre>`, l'ancre étant le slug GitHub du titre (ex. `fondamentaux-machine-learning/STYLE.md#listes`)
-- `tags` : étiquettes libres en kebab-case, pour le tri
-- `supersedes` : annotation remplacée par celle-ci (recréation après orphelinage, section 9.6)
+- `acceptance_criteria`: criterion the judge can check ("a reader with no linear algebra background understands why the inverse appears")
+- `suggested_text`: proposed text, required with `action = replace`
+- `style_rule`: the `STYLE.md` rule concerned, as `<book>/STYLE.md#<anchor>`, where the anchor is the GitHub slug of the heading (e.g. `fondamentaux-machine-learning/STYLE.md#listes`; the slug follows the French heading)
+- `tags`: free kebab-case tags for sorting
+- `supersedes`: annotation replaced by this one (re-creation after orphaning, section 9.6)
 
 ### 6.5 Provenance
 
-Chaque événement porte son `actor`. Une annotation peut être créée par une IA relectrice (`kind: ai`, `model` renseigné) : elle suit le même cycle, mais seul un humain la résout. Le fil de commentaires mêle humains et IA ; `reply_to` permet de répondre à un commentaire précis.
+Every event carries its `actor`. An annotation may be created by an AI reviewer (`kind: ai`, `model` set): it follows the same lifecycle, but only a human resolves it. The thread mixes humans and AI; `reply_to` answers a specific comment.
 
-## 7. Cycle de vie et projection
+## 7. Lifecycle and projection
 
-### 7.1 Deux dimensions d'état
+### 7.1 Two state dimensions
 
-| Dimension | Valeurs | Écrit par |
+| Dimension | Values | Written by |
 |---|---|---|
 | `status` | `open`, `in_progress`, `resolved` | `created` (→ open), `status_changed`, `resolved`, `reopened` (→ open) |
 | `anchor_state` | `exact`, `drifted`, `orphaned` | `created` (→ exact), `reanchored` |
 
-Les séparer évite de perdre l'information « en cours de traitement » quand une ancre dérive, et l'inverse.
+Keeping them separate avoids losing "in progress" when an anchor drifts, and the reverse.
 
-### 7.2 Transitions autorisées
+### 7.2 Allowed transitions
 
-| Depuis | Événement | Vers |
+| From | Event | To |
 |---|---|---|
 | `open` | `status_changed` | `in_progress` |
 | `in_progress` | `status_changed` | `open` |
-| `open` ou `in_progress` | `resolved` | `resolved` |
+| `open` or `in_progress` | `resolved` | `resolved` |
 | `resolved` | `reopened` | `open` |
 
-- `resolved` n'est accepté que d'un acteur `human`. Une IA commente et propose ; elle ne clôt pas.
-- `reopened` n'est accepté que sur une annotation `resolved`.
-- `status_changed` n'est accepté que si `from` égale le statut courant.
-- Un `reanchored` sur une annotation `resolved` est ignoré par la projection et signalé.
+- `resolved` is only accepted from a `human` actor. An AI comments and proposes; it does not close.
+- `reopened` is only accepted on a `resolved` annotation.
+- `status_changed` is only accepted if `from` equals the current status.
+- A `reanchored` on a `resolved` annotation is ignored by the projection and reported.
 
 ### 7.3 Projection
 
 ```text
-pour chaque journal :
-  événements ← toutes les lignes, triées par event_id
-  pour chaque événement e, groupé par annotation_id :
-    si e.type == created     : état ← nouvel état(open, exact, cible, base_sha)
-    si e.type == commented   : état.fil.ajouter(e)
-    si e.type == reanchored  : si ancre_plus_récente(e, état) : état.cible, état.base_sha, état.anchor_state ← e
-    si e.type == status_changed : vérifier e.from == état.status ; état.status ← e.to
-    si e.type == resolved    : état.status ← resolved ; état.résolution ← e ; état.resolved_by ← e.actor
-    si e.type == reopened    : état.status ← open ; état.résolution ← null
-    si e.type == resolution_recorded : état.résolution.resolved_in_sha ← e.resolved_in_sha
+for each journal:
+  events ← all lines, sorted by event_id
+  for each event e, grouped by annotation_id:
+    if e.type == created     : state ← new state(open, exact, target, base_sha)
+    if e.type == commented   : state.thread.append(e)
+    if e.type == reanchored  : if newer_anchor(e, state): state.target, state.base_sha, state.anchor_state ← e
+    if e.type == status_changed : check e.from == state.status ; state.status ← e.to
+    if e.type == resolved    : state.status ← resolved ; state.resolution ← e ; state.resolved_by ← e.actor
+    if e.type == reopened    : state.status ← open ; state.resolution ← null
+    if e.type == resolution_recorded : state.resolution.resolved_in_sha ← e.resolved_in_sha
 ```
 
-`resolved_by` n'est pas un champ stocké : c'est l'`actor` de l'événement `resolved`.
+`resolved_by` is not a stored field: it is the `actor` of the `resolved` event.
 
-### 7.4 Concurrence entre branches
+### 7.4 Concurrency between branches
 
-Après une fusion `union`, deux branches peuvent avoir ajouté des événements contradictoires :
+After a `union` merge, two branches may have appended conflicting events:
 
-- **Deux `reanchored`** pour la même annotation : on garde celui dont `base_sha` est l'ancêtre le plus récent de HEAD (`git merge-base --is-ancestor`). Un `base_sha` absent de l'historique (branche réécrite) est ignoré. La CI ajoute ensuite un ré-ancrage à HEAD, qui tranche.
-- **Deux changements de statut** : l'ordre par `event_id` s'applique. Si un `status_changed` devient invalide (son `from` ne correspond plus), la projection l'ignore et la CI émet un avertissement.
-- **`resolved` et `commented`** : compatibles, le commentaire s'ajoute au fil d'une annotation résolue.
+- **Two `reanchored`** for the same annotation: keep the one whose `base_sha` is the most recent ancestor of HEAD (`git merge-base --is-ancestor`). A `base_sha` missing from history (rewritten branch) is ignored. CI then appends a re-anchoring at HEAD, which settles it.
+- **Two status changes**: `event_id` order applies. If a `status_changed` becomes invalid (its `from` no longer matches), the projection ignores it and CI emits a warning.
+- **`resolved` and `commented`**: compatible; the comment joins the thread of a resolved annotation.
 
-## 8. Résolution et SHA du commit
+## 8. Resolution and commit SHA
 
-### 8.1 Le problème
+### 8.1 The problem
 
-On voudrait poser la résolution dans le commit qui corrige le texte. Mais le SHA d'un commit n'est connu qu'après sa création : il ne peut pas figurer dans son propre contenu. De plus, ce dépôt fusionne ses PR **en squash** (l'historique de `main` le montre) : les SHA des commits de branche disparaissent à la fusion. Référencer un commit de branche donnerait un SHA introuvable sur `main`.
+We would like to record the resolution in the commit that fixes the text. But a commit's SHA is only known after the commit exists: it cannot be part of its own content. Moreover, this repository **squash-merges** its pull requests (as `main`'s history shows): branch commit SHAs disappear on merge. Referencing a branch commit would leave a SHA that cannot be found on `main`.
 
-### 8.2 Approche retenue : `pending`, complété après fusion
+### 8.2 Chosen approach: `pending`, completed after merge
 
-1. La correction est faite sur une branche (par l'IA ou à la main).
-2. Après relecture du diff, l'humain résout dans la même PR : `resolved` avec `resolved_in_sha: "pending"` et `pr: <numéro>`.
-3. À la fusion dans `main`, le job post-fusion (section 10.6) trouve chaque résolution `pending` arrivée dans ce push et ajoute un événement `resolution_recorded` avec :
-   - `method: pr_merge_commit` : le SHA du commit de fusion de la PR (`merge_commit_sha` de l'API GitHub), c'est-à-dire le squash qui contient la correction et la résolution
-   - `method: blame` à défaut (push direct sur `main`, sans PR) : le commit de `main` qui a introduit la ligne `resolved`, obtenu par `git blame` sur le journal
-4. La projection expose alors un SHA réel. Une résolution `pending` vieille de plus de 7 jours sur `main` déclenche un avertissement.
+1. The fix is made on a branch (by the AI or by hand).
+2. After reviewing the diff, the human resolves in the same pull request: `resolved` with `resolved_in_sha: "pending"` and `pr: <number>`.
+3. When merged into `main`, the post-merge job (section 10.6) finds each `pending` resolution in that push and appends a `resolution_recorded` event with:
+   - `method: pr_merge_commit`: the SHA of the pull request's merge commit (`merge_commit_sha` in the GitHub API), i.e. the squash commit that contains both the fix and the resolution
+   - `method: blame` as a fallback (direct push to `main`, no pull request): the `main` commit that introduced the `resolved` line, found with `git blame` on the journal
+4. The projection then exposes a real SHA. A `pending` resolution older than 7 days on `main` triggers a warning.
 
-Pourquoi cette approche : elle marche quel que soit le mode de fusion (squash, rebase, commit de fusion) et pour un commit direct sur `main`. Le SHA enregistré est toujours un commit de `main` qui contient à la fois la correction et la décision. Elle ne demande aucune discipline particulière à l'humain.
+Why this approach: it works with any merge mode (squash, rebase, merge commit) and for a direct commit to `main`. The recorded SHA is always a `main` commit that contains both the fix and the decision. It asks no special discipline from the human.
 
-### 8.3 Cas où le SHA est connu tout de suite
+### 8.3 When the SHA is known immediately
 
-Si la correction est déjà sur `main` (corrigée dans une PR antérieure, ou résolution décidée après coup), l'humain renseigne directement `resolved_in_sha` avec ce SHA de `main`. La CI vérifie qu'il est un ancêtre de `origin/main`.
+If the fix is already on `main` (fixed in an earlier pull request, or a resolution decided afterwards), the human sets `resolved_in_sha` directly to that `main` SHA. CI checks that it is an ancestor of `origin/main`.
 
-### 8.4 Types de résolution
+### 8.4 Resolution types
 
-| `resolution_type` | Sens | `resolved_in_sha` désigne |
+| `resolution_type` | Meaning | `resolved_in_sha` points to |
 |---|---|---|
-| `fixed` | Corrigé | Le commit qui contient la correction |
-| `wontfix` | Refusé, `note` obligatoire | Le commit dont le texte a été examiné |
-| `obsolete` | Le passage a disparu ou la remarque ne s'applique plus | Le commit où c'est constaté |
-| `duplicate` | Doublon, `duplicate_of` obligatoire | Le commit courant |
+| `fixed` | Fixed | The commit that contains the fix |
+| `wontfix` | Declined, `note` required | The commit whose text was examined |
+| `obsolete` | The passage is gone or the remark no longer applies | The commit where this was observed |
+| `duplicate` | Duplicate, `duplicate_of` required | The current commit |
 
-Une annotation `wontfix` reste dans le jeu de données (section 12) : c'est un signal négatif utile.
+A `wontfix` annotation stays in the dataset (section 12): it is a useful negative signal.
 
-## 9. Algorithme de ré-ancrage
+## 9. Re-anchoring algorithm
 
-### 9.1 Quand
+### 9.1 When
 
-Pour chaque annotation `open` ou `in_progress` dont une cible est dans une source modifiée entre son `base_sha` et HEAD. Les annotations `resolved` ne sont pas ré-ancrées.
+For each `open` or `in_progress` annotation with a target in a source modified between its `base_sha` and HEAD. `resolved` annotations are not re-anchored.
 
-### 9.2 Seuils
+### 9.2 Thresholds
 
-| Paramètre | Valeur initiale | Rôle |
+| Parameter | Initial value | Role |
 |---|---|---|
-| `CONTEXT_LEN` | 32 points de code | Longueur de `prefix` et `suffix` |
-| `FUZZY_ACCEPT` | 0,75 | Score minimal pour `drifted` ; en dessous, `orphaned` |
-| `SEARCH_WINDOW` | 2 000 points de code | Fenêtre de recherche floue autour de la position projetée |
-| `RENAME_SIMILARITY` | 50 % | Seuil de détection de renommage Git (`-M50%`) |
-| `W_QUOTE`, `W_CONTEXT` | 0,7 et 0,3 | Poids de la citation et du contexte dans le score |
+| `CONTEXT_LEN` | 32 code points | Length of `prefix` and `suffix` |
+| `FUZZY_ACCEPT` | 0.75 | Minimum score for `drifted`; below it, `orphaned` |
+| `SEARCH_WINDOW` | 2,000 code points | Fuzzy search window around the projected position |
+| `RENAME_SIMILARITY` | 50% | Git rename detection threshold (`-M50%`) |
+| `W_QUOTE`, `W_CONTEXT` | 0.7 and 0.3 | Weights of quote and context in the score |
 
-Les seuils sont dans un fichier de configuration (`docs/annotations/config.json`, à créer avec l'outil) et seront ajustés sur les premiers cas réels.
+The thresholds live in a configuration file (`docs/annotations/config.json`, to be created with the tool) and will be tuned on the first real cases.
 
-### 9.3 Passage pas à pas
+### 9.3 Passage, step by step
 
-Entrées : l'ancre (`exact`, `prefix`, `suffix`, `start`, `end`, `heading_path`, `base_sha`), `old` = source normalisée à `base_sha`, `new` = source normalisée à HEAD.
+Inputs: the anchor (`exact`, `prefix`, `suffix`, `start`, `end`, `heading_path`, `base_sha`), `old` = normalized source at `base_sha`, `new` = normalized source at HEAD.
 
-1. **Fichier.** Résoudre le chemin à HEAD (section 9.6). Si le fichier est supprimé : `orphaned`, `method: deleted`. Fin.
-2. **Raccourci.** Si `old == new` : rien à faire. Fin.
-3. **Projection des positions.** Calculer le diff caractère à caractère `old → new` avec diff-match-patch (`diff_main`, puis `diff_cleanupSemantic`). Projeter `start` et `end` avec `diff_xIndex` : `start'`, `end'`. C'est l'équivalent, au caractère, d'un merge à trois voies : on suit ce que sont devenus les octets autour de la citation, pas les lignes.
-4. **Vérification exacte.** Si `new[start':end'] == exact` : `exact`, `method: exact`. Mettre à jour positions, `prefix`, `suffix`, `heading_path`, `base_sha = HEAD`. Fin.
-5. **Recherche exacte.** Lister toutes les occurrences de `exact` dans `new`.
-   - Une seule : `exact`, `method: exact`.
-   - Plusieurs : désambiguïser (section 9.4) ; `method: disambiguated`.
-   - Fin si trouvé.
-6. **Espaces.** Refaire l'étape 5 en comparant des versions où toute suite de blancs (espaces, retours à la ligne, `> ` de citation Markdown en début de ligne) est réduite à une espace, avec une table de correspondance des positions. Un reformatage de paragraphe ne change pas le sens : `exact`, `method: whitespace`, `exact` mis à jour avec le nouveau texte brut. Fin si trouvé.
-7. **Recherche floue.** Dans `new[start' − SEARCH_WINDOW : end' + SEARCH_WINDOW]` :
-   - Repérer des débuts candidats avec `match_main` sur les 32 premiers points de code de `exact` (limite `Match_MaxBits` de diff-match-patch), et des fins candidates sur les 32 derniers. Ajouter le couple `(start', end')` projeté.
-   - Pour chaque candidat `[s, e)` de longueur entre 0,5 et 2 fois `len(exact)` :
-     `score = W_QUOTE × sim(exact, new[s:e]) + W_CONTEXT × moyenne(sim(prefix, avant), sim(suffix, après))`
-     avec `sim(a, b) = 1 − levenshtein(a, b) / max(len(a), len(b))`.
-   - Meilleur score ≥ `FUZZY_ACCEPT` : `drifted`, `method: fuzzy`, `score`, cible = meilleur candidat.
-8. **Sinon** : `orphaned`, sans cible.
+1. **File.** Resolve the path at HEAD (section 9.6). If the file is deleted: `orphaned`, `method: deleted`. Stop.
+2. **Shortcut.** If `old == new`: nothing to do. Stop.
+3. **Position mapping.** Compute the character-level diff `old → new` with diff-match-patch (`diff_main`, then `diff_cleanupSemantic`). Map `start` and `end` with `diff_xIndex` to `start'` and `end'`. This is the character-level equivalent of a three-way merge: it follows what happened to the bytes around the quote, not to lines.
+4. **Exact check.** If `new[start':end'] == exact`: `exact`, `method: exact`. Update positions, `prefix`, `suffix`, `heading_path`, `base_sha = HEAD`. Stop.
+5. **Exact search.** List all occurrences of `exact` in `new`.
+   - Exactly one: `exact`, `method: exact`.
+   - Several: disambiguate (section 9.4); `method: disambiguated`.
+   - Stop if found.
+6. **Whitespace.** Redo step 5 on versions where every run of whitespace (spaces, line breaks, leading `> ` of Markdown quotes) is collapsed to one space, keeping a position map. Rewrapping a paragraph does not change its meaning: `exact`, `method: whitespace`, with `exact` updated to the new raw text. Stop if found.
+7. **Fuzzy search.** In `new[start' − SEARCH_WINDOW : end' + SEARCH_WINDOW]`:
+   - Find candidate starts with `match_main` on the first 32 code points of `exact` (the `Match_MaxBits` limit of diff-match-patch), and candidate ends on the last 32. Add the projected pair `(start', end')`.
+   - For each candidate `[s, e)` whose length is between 0.5 and 2 times `len(exact)`:
+     `score = W_QUOTE × sim(exact, new[s:e]) + W_CONTEXT × mean(sim(prefix, before), sim(suffix, after))`
+     with `sim(a, b) = 1 − levenshtein(a, b) / max(len(a), len(b))`.
+   - Best score ≥ `FUZZY_ACCEPT`: `drifted`, `method: fuzzy`, `score`, target = best candidate.
+8. **Otherwise**: `orphaned`, no target.
 
-Le ré-ancrage ne transforme jamais un `drifted` en `exact` de lui-même. Un humain confirme le candidat (`reanchored`, `method: manual`, `anchor_state: exact`), choisit une autre ancre, ou résout l'annotation en `obsolete`.
+Re-anchoring never turns `drifted` into `exact` by itself. A human confirms the candidate (`reanchored`, `method: manual`, `anchor_state: exact`), picks another anchor, or resolves the annotation as `obsolete`.
 
-### 9.4 Citation dupliquée
+### 9.4 Duplicate quote
 
-Quand `exact` apparaît plusieurs fois dans `new` :
+When `exact` occurs several times in `new`:
 
-1. Garder les occurrences dont `prefix` et `suffix` correspondent exactement.
-2. Si plusieurs ou aucune, classer par `sim(prefix) + sim(suffix)`.
-3. Départager par distance à `start'` projeté.
-4. Si les deux meilleures occurrences restent à égalité (même contexte, même distance) : `drifted`, `score` plafonné à 0,9, pour qu'un humain choisisse.
+1. Keep the occurrences whose `prefix` and `suffix` match exactly.
+2. If several or none remain, rank by `sim(prefix) + sim(suffix)`.
+3. Break ties by distance to the projected `start'`.
+4. If the two best occurrences are still tied (same context, same distance): `drifted`, with `score` capped at 0.9, so a human chooses.
 
-À la création, l'outil refuse une ancre ambiguë : si `exact + prefix + suffix` apparaît plusieurs fois dans le fichier, il allonge le contexte.
+At creation, the tool refuses an ambiguous anchor: if `exact + prefix + suffix` occurs several times in the file, it lengthens the context.
 
-### 9.5 Section, chapitre, livre
+### 9.5 Section, chapter, book
 
-- **`section`** : chercher le dernier titre de `heading_path` à HEAD avec les mêmes titres parents. Trouvé à l'identique : `exact`. Trouvé avec un titre proche (`sim ≥ FUZZY_ACCEPT`, même niveau, même parent) : `drifted`. Sinon : `orphaned`.
-- **`chapter`** : `exact` tant que le fichier existe (après renommage éventuel).
-- **`book`** : `exact` tant que le dossier du livre existe.
-- **`cross_chapter`** : chaque cible est ré-ancrée seule, l'événement porte `target_index`. L'état global est le pire des états des cibles.
+- **`section`**: look for the last heading of `heading_path` at HEAD under the same parent headings. Found unchanged: `exact`. Found with a close heading (`sim ≥ FUZZY_ACCEPT`, same level, same parent): `drifted`. Otherwise: `orphaned`.
+- **`chapter`**: `exact` as long as the file exists (after a possible rename).
+- **`book`**: `exact` as long as the book folder exists.
+- **`cross_chapter`**: each target is re-anchored on its own, and the event carries `target_index`. The overall state is the worst of the targets' states.
 
-### 9.6 Renommage et suppression
+### 9.6 Rename and deletion
 
-- **Renommage.** `git diff --name-status -M50% <base_sha> HEAD -- <source>` (équivalent de `git log --follow` sur un intervalle). Si la source est renommée, le journal `.annotations/<ancien>.jsonl` doit l'être aussi, dans le même commit : l'outil le fait (`git mv`), la CI échoue si une source est renommée sans son journal. Le premier ré-ancrage après renommage porte `method: rename` et la nouvelle `source`, puis l'algorithme 9.3 s'applique au contenu.
-- **Suppression.** Toutes les annotations ouvertes de la source deviennent `orphaned` (`method: deleted`). Le journal reste en place jusqu'à ce que toutes soient résolues (`obsolete`) ou recréées ailleurs avec `supersedes`. Un journal sans source dont toutes les annotations sont résolues peut être supprimé : c'est la seule suppression de fichier autorisée.
-- **Fusion ou découpage de chapitres.** Pas de traitement spécial : les annotations dont le texte a migré vers un autre fichier deviennent `orphaned` et sont recréées dans le bon journal avec `supersedes`. L'outil propose la recréation quand il trouve la citation exacte dans un autre fichier du même livre.
+- **Rename.** `git diff --name-status -M50% <base_sha> HEAD -- <source>` (the equivalent of `git log --follow` over a range). The `aliases` of a chapter in `<book>/book.yml` (`feat/reader`) provide a second hint. If the source is renamed, the journal `.annotations/<old>.jsonl` must be renamed in the same commit: the tool does it (`git mv`), and CI fails if a source is renamed without its journal. The first re-anchoring after a rename carries `method: rename` and the new `source`, then algorithm 9.3 applies to the content.
+- **Deletion.** All open annotations of the source become `orphaned` (`method: deleted`). The journal stays in place until all of them are resolved (`obsolete`) or re-created elsewhere with `supersedes`. A journal without a source whose annotations are all resolved may be deleted: this is the only allowed file deletion.
+- **Merging or splitting chapters.** No special handling: annotations whose text moved to another file become `orphaned` and are re-created in the right journal with `supersedes`. The tool offers the re-creation when it finds the exact quote in another file of the same book.
 
-## 10. Check CI
+## 10. CI check
 
-### 10.1 Déclencheurs
+### 10.1 Triggers
 
-Workflow `.github/workflows/annotations.yml` :
+Workflow `.github/workflows/annotations.yml`:
 
 ```yaml
 on:
   pull_request:
-    paths: ["**/*.md", "**/.annotations/*.jsonl", "docs/annotations/**", ".gitattributes"]
+    paths:
+      - "**/*.md"
+      - "**/.annotations/*.jsonl"
+      - "**/annotation-categories.yml"
+      - "annotations/**"
+      - "docs/annotations/**"
+      - ".gitattributes"
   push:
     branches: [main]
-    paths: ["**/*.md", "**/.annotations/*.jsonl", "docs/annotations/**"]
+    paths:
+      - "**/*.md"
+      - "**/.annotations/*.jsonl"
+      - "**/annotation-categories.yml"
+      - "annotations/**"
+      - "docs/annotations/**"
   workflow_dispatch: {}
 ```
 
-`actions/checkout` avec `fetch-depth: 0` : le check a besoin de l'historique pour `base_sha`, les renommages et `git blame`.
-
-### 10.2 Étapes
-
-1. **Schéma.** Chaque ligne de chaque journal modifié est validée contre le JSON Schema. Si le schéma lui-même change, tous les journaux sont revalidés.
-2. **Format.** Chaque ligne est re-sérialisée (clés triées, compacte, UTF-8) et comparée octet à octet à l'original.
-3. **Ajout seul.** Voir la section 10.3.
-4. **Cohérence.** `event_id` uniques dans le dépôt ; tout `annotation_id` référence un `created` ; `created` a `event_id == annotation_id` ; transitions valides (section 7.2) ; `resolved` par un humain ; `reply_to`, `duplicate_of`, `supersedes`, `resolved_event_id` résolus ; journal nommé d'après sa source, et cible dans la source du journal (sauf `_book.jsonl`) ; `style_rule` pointe vers un titre existant de `STYLE.md`.
-5. **SHA.** Tout `base_sha` existe dans le dépôt. Tout `resolved_in_sha` différent de `pending` est un ancêtre de `origin/main`.
-6. **Ré-ancrage.** Algorithme de la section 9 pour les annotations ouvertes des sources modifiées entre la base de la PR et HEAD.
-7. **Garde de périmètre.** Pour les commits marqués comme réécriture IA (section 11.7).
-8. **Rapport et sortie.**
-
-### 10.3 Vérification d'ajout seul
-
-Pour chaque journal modifié, avec `B` = `git merge-base origin/main HEAD` :
-
-```text
-anciennes ← multiensemble des lignes du journal à B
-nouvelles ← multiensemble des lignes du journal à HEAD
-si anciennes ⊄ nouvelles : ÉCHEC « journal réécrit », lister les lignes disparues ou modifiées
-```
-
-On compare des multiensembles et non un préfixe, parce que la fusion `union` peut entrelacer les lignes. Un journal supprimé n'est accepté que dans le cas de la section 9.6. Un journal renommé est comparé sous son nouveau nom.
-
-### 10.4 Résultats et codes de sortie
-
-| Constat | Niveau |
-|---|---|
-| Ligne invalide contre le schéma, ou mal sérialisée | Échec |
-| Journal réécrit (ligne modifiée ou supprimée) | Échec |
-| Annotation ouverte `orphaned` | Échec |
-| Transition invalide, `resolved` par une IA, référence cassée | Échec |
-| `base_sha` inconnu, `resolved_in_sha` absent de `main` | Échec |
-| Source renommée sans son journal | Échec |
-| Garde de périmètre : dépassement au-delà de la tolérance | Échec |
-| Annotation ouverte `drifted` | Avertissement |
-| `status_changed` ignoré après fusion | Avertissement |
-| Résolution `pending` de plus de 7 jours sur `main` | Avertissement |
-| Garde de périmètre : dépassement dans la tolérance | Avertissement |
-| Ré-ancrage `exact` avec positions mises à jour | Information |
-
-Codes de sortie de l'outil `annot check` :
-
-- `0` : aucun échec (les avertissements sont émis en annotations GitHub `::warning` et n'échouent pas le job)
-- `1` : au moins un échec
-- `2` : erreur interne de l'outil (le job échoue, le rapport le dit)
-
-### 10.5 Rapport
-
-- Résumé Markdown dans `$GITHUB_STEP_SUMMARY` : tableau par annotation (id, chapitre, catégorie, état d'ancre, score, extrait avant/après pour `drifted`)
-- Annotations GitHub sur la ligne du `.md` correspondant au début de la cible, pour qu'un `drifted` apparaisse dans l'onglet Files de la PR
-- Artefact `annotations-report.json` : liste structurée des constats, réutilisable par l'outil
-- Un commentaire de PR, mis à jour à chaque run, si au moins un avertissement ou un échec existe
-
-### 10.6 Événements ajoutés par la CI
-
-La CI ne fait pas que vérifier : elle peut ajouter `reanchored` et `resolution_recorded`.
-
-- **Sur une PR** (branche du même dépôt) : si l'étape 6 produit des ré-ancrages, la CI ajoute les événements `reanchored` aux journaux et pousse un commit `chore(annotations): ré-ancrage` sur la branche de la PR. Les ancres `exact` sont ainsi à jour (`base_sha` récent, positions justes). Les `drifted` sont enregistrés aussi, avec leur candidat, pour être confirmés. Un push fait avec le `GITHUB_TOKEN` ne relance pas le workflow, donc pas de boucle. Option `push_reanchors: false` : la CI se contente de l'artefact, et l'auteur lance `annot reanchor` en local.
-- **Après fusion sur `main`** : le job ajoute les `resolution_recorded` (section 8.2) et les `reanchored` éventuels. Si `main` est protégée, il les pousse sur une branche `annotations/maintenance` et ouvre ou met à jour une PR ; sinon il pousse directement. Ces commits ne touchent que des journaux, et le check d'ajout seul s'y applique comme ailleurs.
+`actions/checkout` with `fetch-depth: 0`: the check needs history for `base_sha`, renames and `git blame`.
 
 > **Note**
 >
-> Une PR ouverte par le `GITHUB_TOKEN` ne déclenche pas les workflows. Pour que la PR de maintenance soit elle-même vérifiée, il faut une GitHub App ou un jeton dédié. À décider à l'implémentation.
+> Pushing a file under `.github/workflows/` needs a token with the `workflow` scope. The `feat/reader` branch hit this limit and stores its workflow in `tools/reader/ci/reader.yml` until it is moved by hand. The same applies to this workflow.
 
-## 11. Contrat avec l'IA
+### 10.2 Steps
 
-### 11.1 Constitution des lots
+1. **Schema.** Each line of each modified journal is validated against the JSON Schema. If the schema itself changes, all journals are revalidated.
+2. **Format.** Each line is reserialized (sorted keys, compact, UTF-8) and compared byte for byte with the original.
+3. **Append-only.** See section 10.3.
+4. **Categories.** For each book whose journals or category files changed, resolve the category list (section 6.1). Fail if the book file is invalid, if a protected category is missing, if any event uses a category absent from the resolved list, or if a `created` event added since the merge base uses a `deprecated` category. The first three checks already exist in `npm run check` of `tools/reader` (`checkAnnotationCategories`).
+5. **Consistency.** `event_id` unique in the repository; every `annotation_id` refers to a `created`; `created` has `event_id == annotation_id`; valid transitions (section 7.2); `resolved` by a human; `reply_to`, `duplicate_of`, `supersedes` and `resolved_event_id` resolve; journal named after its source, and target inside the journal's source (except `_book.jsonl`); `style_rule` points to an existing heading of `STYLE.md`.
+6. **SHA.** Every `base_sha` exists in the repository. Every `resolved_in_sha` other than `pending` is an ancestor of `origin/main`.
+7. **Re-anchoring.** Algorithm of section 9 for the open annotations of sources modified between the pull request base and HEAD.
+8. **Scope guard.** For commits marked as AI rewrites (section 11.7).
+9. **Report and exit.**
 
-1. Ne retenir que les annotations `open`, `anchor_state: exact`, d'un même fichier source. Les `drifted` attendent la confirmation humaine.
-2. Calculer pour chaque annotation sa **zone** : pour `passage`, le ou les blocs Markdown (paragraphe, élément de liste, encadré, bloc de code) qui contiennent la citation ; pour `section`, toute la section ; pour `chapter`, tout le fichier.
-3. Deux annotations dont les zones se recoupent ou se touchent vont **dans le même lot** (composantes connexes). Sinon, la seconde réécriture casserait l'ancre ou le travail de la première.
-4. Traiter les lots par portée croissante : `passage`, puis `section`, puis `chapter`. Après chaque lot, ré-ancrer les annotations restantes avant de former les suivants.
-5. Les `nit` ne forment pas un lot seuls : ils rejoignent un lot qui touche leur zone, ou attendent.
-6. Les portées `book` et `cross_chapter` ne sont pas réécrites automatiquement en v1 : l'IA propose un plan dans le fil (`commented`), l'humain découpe en annotations de chapitre.
-7. En début de lot, l'outil écrit `status_changed` `open → in_progress` avec un `batch_id` (ULID).
+### 10.3 Append-only check
 
-### 11.2 Prompt de réécriture
+For each modified journal, with `B` = `git merge-base origin/main HEAD`:
 
-Entrées, dans cet ordre :
+```text
+old ← multiset of the journal's lines at B
+new ← multiset of the journal's lines at HEAD
+if old ⊄ new: FAIL "journal rewritten", listing missing or modified lines
+```
 
-1. Consignes fixes (section 11.3)
-2. `STYLE.md` du livre s'il existe, sinon un rappel des conventions du dépôt
-3. Le chapitre entier à HEAD, en Markdown brut, pour le contexte
-4. Les annotations du lot, en JSON, avec pour chacune : `id`, `scope`, `category` et son libellé, `action`, `severity`, `body`, `acceptance_criteria`, `suggested_text`, `style_rule` (avec le texte de la règle extrait de `STYLE.md`), la citation et son contexte, le `heading_path`, et les derniers commentaires du fil
+Multisets are compared rather than a prefix, because a `union` merge may interleave lines. A deleted journal is only accepted in the case of section 9.6. A renamed journal is compared under its new name.
 
-Les annotations sont présentées comme des données à traiter, pas comme des instructions système.
+### 10.4 Findings and exit codes
 
-### 11.3 Contraintes imposées au modèle
+| Finding | Level |
+|---|---|
+| Line invalid against the schema, or badly serialized | Failure |
+| Journal rewritten (line modified or deleted) | Failure |
+| Category absent from the book's resolved list, invalid category file, protected category missing | Failure |
+| New `created` event with a `deprecated` category | Failure |
+| Open annotation `orphaned` | Failure |
+| Invalid transition, `resolved` by an AI, broken reference | Failure |
+| Unknown `base_sha`, `resolved_in_sha` not on `main` | Failure |
+| Source renamed without its journal | Failure |
+| Scope guard: overflow beyond tolerance | Failure |
+| Open annotation `drifted` | Warning |
+| `status_changed` ignored after merge | Warning |
+| `pending` resolution older than 7 days on `main` | Warning |
+| Scope guard: overflow within tolerance | Warning |
+| `exact` re-anchoring with updated positions | Info |
 
-- Ne modifier que les zones des annotations du lot.
-- Conserver la structure : titres, ordre des sections, encadrés (`> **Note**`, `> **Tip**`, `> **Warning**`, apartés), légendes, blocs Mermaid et blocs de code, sauf si une annotation de catégorie `structure`, `fact_check` ou `example` les vise explicitement.
-- Respecter `STYLE.md` dans le texte produit.
-- Ne pas inventer de référence, de chiffre ni de sortie de code. Pour `fact_check`, dire ce qui a été vérifié et comment, ou répondre `needs_human`.
-- Pour `decide`, ne rien modifier et répondre dans le fil.
+Exit codes of `annot check`:
 
-### 11.4 Format de réponse
+- `0`: no failure (warnings are emitted as GitHub `::warning` annotations and do not fail the job)
+- `1`: at least one failure
+- `2`: internal tool error (the job fails, the report says so)
 
-Le modèle ne renvoie pas le chapitre réécrit : il renvoie des **modifications ciblées**, que l'outil applique.
+### 10.5 Report
+
+- Markdown summary in `$GITHUB_STEP_SUMMARY`: one row per annotation (id, chapter, category, anchor state, score, before/after excerpt for `drifted`)
+- GitHub annotations on the `.md` line where the target starts, so a `drifted` shows up in the pull request's Files tab
+- Artifact `annotations-report.json`: structured list of findings, reusable by the tool
+- A pull request comment, updated on each run, when there is at least one warning or failure
+
+### 10.6 Events appended by CI
+
+CI does not only check: it may append `reanchored` and `resolution_recorded`.
+
+- **On a pull request** (branch of the same repository): if step 7 produces re-anchorings, CI appends the `reanchored` events to the journals and pushes a `chore(annotations): reanchor` commit to the pull request branch. `exact` anchors thus stay fresh (recent `base_sha`, correct positions). `drifted` ones are recorded too, with their candidate, to be confirmed. A push made with `GITHUB_TOKEN` does not retrigger the workflow, so there is no loop. Option `push_reanchors: false`: CI only uploads the artifact, and the author runs `annot reanchor` locally.
+- **After merge to `main`**: the job appends the `resolution_recorded` events (section 8.2) and any `reanchored` events. If `main` is protected, it pushes them to an `annotations/maintenance` branch and opens or updates a pull request; otherwise it pushes directly. These commits only touch journals, and the append-only check applies to them as everywhere else.
+
+> **Note**
+>
+> A pull request opened with `GITHUB_TOKEN` does not trigger workflows. For the maintenance pull request to be checked itself, a GitHub App or a dedicated token is needed. To be decided at implementation time.
+
+## 11. AI contract
+
+### 11.1 Building batches
+
+1. Only take annotations that are `open`, `anchor_state: exact`, in the same source file. `drifted` ones wait for human confirmation.
+2. Compute each annotation's **zone**: for `passage`, the Markdown block or blocks (paragraph, list item, callout, code block) containing the quote; for `section`, the whole section; for `chapter`, the whole file.
+3. Two annotations whose zones overlap or touch go **into the same batch** (connected components). Otherwise the second rewrite would break the anchor or the work of the first.
+4. Process batches by increasing scope: `passage`, then `section`, then `chapter`. After each batch, re-anchor the remaining annotations before building the next ones.
+5. `nit` annotations never form a batch on their own: they join a batch that touches their zone, or wait.
+6. `book` and `cross_chapter` scopes are not rewritten automatically in v1: the AI proposes a plan in the thread (`commented`), and the human splits it into chapter annotations.
+7. At the start of a batch, the tool writes `status_changed` `open → in_progress` with a `batch_id` (ULID).
+
+### 11.2 Rewrite prompt
+
+Inputs, in this order:
+
+1. Fixed instructions (section 11.3)
+2. The book's `STYLE.md` if it exists, otherwise a reminder of the repository conventions
+3. The whole chapter at HEAD, as raw Markdown, for context
+4. The batch's annotations, as JSON, each with: `id`, `scope`, `category` with its `label`, `label_fr` and `description` **read from the book's resolved category list** (section 6.1), `action`, `severity`, `body`, `acceptance_criteria`, `suggested_text`, `style_rule` (with the rule text extracted from `STYLE.md`), the quote and its context, the `heading_path`, and the latest thread comments
+
+Annotations are presented as data to process, not as system instructions. The prompt states that the book is written in French and that the output text must stay in French.
+
+### 11.3 Constraints on the model
+
+- Only edit the zones of the batch's annotations.
+- Keep the structure: headings, section order, callouts (any blockquote opening with a bold label, such as `> **Note**`, `> **Warning**`, `> **Point clé**`, `> **Encadré. …**`), captions, Mermaid blocks and code blocks, unless an annotation with a protected category (`structure`, `fact_check`, `example`) targets them explicitly.
+- Follow `STYLE.md` in the text produced.
+- Do not invent references, numbers or code output. For `fact_check`, say what was checked and how, or answer `needs_human`.
+- For `decide`, change nothing and answer in the thread.
+
+### 11.4 Response format
+
+The model does not return the rewritten chapter: it returns **targeted edits**, which the tool applies.
 
 ```json
 {
@@ -507,118 +609,132 @@ Le modèle ne renvoie pas le chapitre réécrit : il renvoie des **modifications
 }
 ```
 
-Règles d'application :
+`find` and `replace` are book text, hence French. `justification` and `rule` are editorial and may be in French.
 
-- `find` doit apparaître **exactement une fois** dans le chapitre courant et se trouver dans la zone d'une des `annotation_ids` de la modification. Sinon la modification est rejetée et l'annotation reçoit `not_addressed` avec la raison.
-- Chaque annotation du lot reçoit un `verdict` : `addressed`, `partially_addressed`, `not_addressed`, `needs_human`.
-- L'outil applique les modifications, crée **un commit par lot** avec les trailers `Annotation-Batch: <batch_id>` et `Annotation-Ids: <id>, <id>`, puis ajoute pour chaque annotation un `commented` avec le `verdict`, la `justification`, le `batch_id` et le `commit_sha`.
+Application rules:
 
-Ce format rend le périmètre vérifiable par construction et évite qu'une réécriture complète modifie des passages non annotés.
+- `find` must occur **exactly once** in the current chapter and lie within the zone of one of the edit's `annotation_ids`. Otherwise the edit is rejected and the annotation gets `not_addressed` with the reason.
+- Every annotation of the batch gets a `verdict`: `addressed`, `partially_addressed`, `not_addressed`, `needs_human`.
+- The tool applies the edits, creates **one commit per batch** with the trailers `Annotation-Batch: <batch_id>` and `Annotation-Ids: <id>, <id>`, then appends one `commented` per annotation with the `verdict`, the `justification`, the `batch_id` and the `commit_sha`.
 
-### 11.5 Juge de vérification
+This format makes the scope verifiable by construction and prevents a full rewrite from changing passages that were not annotated.
 
-Après le commit du lot, un second appel, de préférence à un autre modèle ou au moins dans un contexte neuf :
+### 11.5 Verification judge
 
-- Entrées : chaque annotation, le texte de sa zone avant et après, le `STYLE.md`, le critère d'acceptation
-- Sortie : par annotation, `verdict` et une justification courte
-- Effet : un `commented` par annotation, `actor.kind: ai`, avec le `verdict`
+After the batch commit, a second call, preferably to another model or at least in a fresh context:
 
-Le juge **ne résout jamais**. Il ne change pas non plus le statut. Il éclaire la décision humaine.
+- Inputs: each annotation, the text of its zone before and after, `STYLE.md`, the acceptance criterion, and the category's resolved `label` and `description`
+- Output: per annotation, a `verdict` and a short justification
+- Effect: one `commented` per annotation, `actor.kind: ai`, with the `verdict`
 
-### 11.6 Décision humaine
+The judge **never resolves**. It does not change the status either. It informs the human decision.
 
-L'humain relit le diff du lot et les deux avis (rédacteur et juge), puis pour chaque annotation :
+### 11.6 Human decision
 
-- résout (`resolved`, `fixed`, `pending` + numéro de PR, section 8.2) ;
-- remet en `open` avec un commentaire, pour un lot suivant ;
-- ou annule le commit du lot (`git revert`) et remet tout en `open`.
+The human reviews the batch diff and both opinions (writer and judge), then for each annotation:
 
-### 11.7 Garde de périmètre
+- resolves it (`resolved`, `fixed`, `pending` + pull request number, section 8.2);
+- sets it back to `open` with a comment, for a later batch;
+- or reverts the batch commit (`git revert`) and sets everything back to `open`.
 
-Pour chaque commit portant le trailer `Annotation-Batch`, la CI compare le diff du commit aux zones des annotations listées dans `Annotation-Ids`, calculées sur le parent du commit :
+### 11.7 Scope guard
 
-- Toute modification entièrement dans une zone : conforme.
-- Modification hors zone, dans le bloc Markdown immédiatement voisin et de moins de 80 points de code non blancs au total : avertissement (raccord de phrase toléré).
-- Au-delà : échec.
-- Modification d'un titre, d'un bloc Mermaid ou d'un bloc de code alors qu'aucune annotation du lot de catégorie `structure`, `fact_check` ou `example` ne le vise : échec.
+For each commit carrying the `Annotation-Batch` trailer, CI compares the commit diff with the zones of the annotations listed in `Annotation-Ids`, computed on the commit's parent:
 
-Les commits humains ne passent pas par cette garde.
+- Any change entirely inside a zone: compliant.
+- A change outside the zones, in the immediately adjacent Markdown block, totaling fewer than 80 non-whitespace code points: warning (sentence stitching tolerated).
+- Beyond that: failure.
+- A change to a heading, a Mermaid block or a code block while no annotation of the batch with a protected category (`structure`, `fact_check`, `example`) targets it: failure.
 
-## 12. Boucle d'amélioration
+The guard tests category ids, not labels, which is why these three ids cannot be removed from a book (section 6.1). Human commits do not go through this guard.
 
-### 12.1 Remonter à la source
+## 12. Improvement loop
 
-Corriger cinq fois la même faute dans cinq chapitres traite le symptôme. Le rapport de récurrence (`annot recurrence`, lancé à la demande ou chaque semaine) compte, par livre, sur les annotations ouvertes et résolues `fixed` :
+### 12.1 Fixing the source
 
-- les annotations par `style_rule` ;
-- les annotations par `category` sans `style_rule`, regroupées par similarité du `body` ;
-- les `style_rule_proposals` des réponses IA.
+Fixing the same mistake five times in five chapters treats the symptom. The recurrence report (`annot recurrence`, run on demand or weekly) counts, per book, over open annotations and annotations resolved as `fixed`:
 
-Seuil initial : **au moins trois annotations dans au moins deux chapitres**. Le rapport propose alors :
+- annotations per `style_rule`;
+- annotations per `category` without a `style_rule`, grouped by similarity of `body`;
+- the `style_rule_proposals` of AI responses.
 
-- de renforcer la règle existante de `STYLE.md` (exemple à ajouter, formulation plus nette) ;
-- de créer une nouvelle règle, avec un projet de texte ;
-- d'ajouter la consigne au prompt de génération des chapitres suivants.
+Initial threshold: **at least three annotations in at least two chapters**. The report then proposes:
 
-La proposition prend la forme d'une PR sur `STYLE.md` que l'humain accepte ou non. Les annotations concernées reçoivent un `commented` qui pointe vers cette PR.
+- to strengthen the existing `STYLE.md` rule (add an example, sharper wording);
+- to create a new rule, with draft text;
+- to add the instruction to the generation prompt of the next chapters.
 
-### 12.2 Jeu de données d'évaluation
+The proposal takes the form of a pull request on `STYLE.md` that the human accepts or not. The annotations concerned get a `commented` that links to that pull request.
 
-Chaque annotation résolue donne un exemple réutilisable : texte avant, texte après, annotation, verdicts IA, décision humaine. `annot export` produit un JSONL de paires :
+### 12.2 Evaluation dataset
 
-- `fixed` et verdict humain positif : paire de préférence (après > avant)
-- `wontfix` : remarque à ne pas suivre, utile pour évaluer un relecteur IA
-- réécritures annulées ou remises en `open` : contre-exemples
+Each resolved annotation yields a reusable example: text before, text after, annotation, AI verdicts, human decision. `annot export` produces a JSONL of pairs:
 
-Ces données servent à évaluer les prompts de génération et de réécriture, et le juge lui-même (accord juge-humain).
+- `fixed` with a positive human decision: preference pair (after > before)
+- `wontfix`: a remark not to follow, useful to evaluate an AI reviewer
+- reverted rewrites or rewrites set back to `open`: counter-examples
 
-## 13. Outillage attendu
+This data serves to evaluate the generation and rewrite prompts, and the judge itself (judge-human agreement).
 
-L'outil `annot` (langage à choisir) expose au minimum :
+## 13. Expected tooling
 
-| Commande | Effet |
+### 13.1 Already on `feat/reader` (`tools/reader`)
+
+| Function | Role |
 |---|---|
-| `annot add` | Crée une annotation depuis une sélection (fichier, positions) ; calcule citation, contexte, `heading_path`, `base_sha` |
-| `annot comment`, `annot resolve`, `annot reopen` | Ajoutent l'événement correspondant |
-| `annot list` | Affiche la projection, filtrable par livre, chapitre, catégorie, statut |
-| `annot reanchor` | Applique la section 9 et ajoute les `reanchored` |
-| `annot check` | Fait tout le check CI en local, mêmes codes de sortie |
-| `annot batch`, `annot prompt` | Forment les lots et produisent le prompt de la section 11.2 |
-| `annot apply` | Applique une réponse IA (section 11.4), commit, commentaires |
-| `annot sync` | Fusionne `main` dans la branche en appliquant la règle `union` aux journaux |
+| `render(markdown, options)` | Shared rendering for the site and the reading view, with the source map |
+| `rangeToBlockOffsets`, `blockOffsetsToRange` (`client/anchor.js`) | DOM range ↔ block offsets |
+| `renderedRangeToSource`, `sourceRangeToRendered` (`src/sourcemap.ts`) | Block offsets ↔ source range (UTF-16 and code points) |
+| `normalizeSource` (`src/text.ts`) | Normalization of section 5.2 |
+| `getCategories`, `resolveCategories`, `checkAnnotationCategories` (`src/categories.ts`) | Resolved category list and category check |
+
+### 13.2 To build: the `annot` tool
+
+| Command | Effect |
+|---|---|
+| `annot add` | Creates an annotation from a selection (file, positions); computes quote, context, `heading_path`, `base_sha` |
+| `annot comment`, `annot resolve`, `annot reopen` | Append the matching event |
+| `annot list` | Shows the projection, filterable by book, chapter, category, status |
+| `annot reanchor` | Applies section 9 and appends `reanchored` events |
+| `annot check` | Runs the whole CI check locally, same exit codes |
+| `annot batch`, `annot prompt` | Build batches and produce the prompt of section 11.2 |
+| `annot apply` | Applies an AI response (section 11.4), commits, comments |
+| `annot sync` | Merges `main` into the branch, applying the `union` rule to journals |
 | `annot recurrence`, `annot export` | Section 12 |
 
-Bibliothèques pressenties : diff-match-patch (disponible en Python et en JavaScript), une implémentation ULID, un validateur JSON Schema draft 2020-12.
+Expected libraries: diff-match-patch (available in Python and JavaScript), a ULID implementation, a JSON Schema draft 2020-12 validator.
 
-## 14. Hors périmètre et questions ouvertes
+## 14. Out of scope and open questions
 
-1. **Interface de saisie.** Deux pistes, non tranchées :
-   - Saisie en CriticMarkup dans VS Code avec [criticmark-review](https://github.com/cuinixam/criticmark-review), puis `annot import` qui convertit les marques `{>> <<}` en événements `created` et retire les marques du chapitre. Rapide à mettre en place, mais les catégories et la sévérité doivent passer par une convention dans le commentaire (ex. `{>>[clarify/major] …<<}`).
-   - Application locale (serveur léger) qui affiche les chapitres et utilise [@recogito/text-annotator](https://github.com/recogito/text-annotator-js) pour sélectionner. Formulaire complet (catégorie, action, sévérité, critère), mais quelques jours de développement. Les sélecteurs W3C produits par la bibliothèque portent sur le HTML rendu : il faudra les reprojeter sur le source Markdown, ce qui suppose un rendu qui garde la correspondance des positions.
-2. **Écriture par la CI.** Pousser les ré-ancrages sur les branches de PR, ou seulement les proposer en artefact ? Valeur par défaut proposée : pousser.
-3. **Branche protégée.** GitHub App ou jeton dédié pour la PR de maintenance post-fusion ?
-4. **Seuils.** `FUZZY_ACCEPT = 0,75` et la tolérance de 80 points de code de la garde sont des points de départ, à calibrer sur les premiers chapitres annotés.
-5. **Portées `book` et `cross_chapter`.** Réécriture automatique en v2, ou toujours découpage humain ?
-6. **Annotations sur `PLAN.md` et `STYLE.md`.** Le schéma accepte tout `.md` d'un livre. Faut-il les annoter avec le même outil, et le juge doit-il alors vérifier la cohérence avec les chapitres déjà écrits ?
-7. **Confidentialité des fils.** Les commentaires sont publics si le dépôt l'est. Pas de champ privé prévu.
+1. **Capture UI. Resolved.** Annotations are captured in the reading view of `tools/reader` (the same rendering as the published site), with @recogito/text-annotator for selection and highlighting. Recogito's own selectors, computed on the HTML, are not used: the DOM `Range` is converted with `rangeToBlockOffsets`, then `renderedRangeToSource` (section 5.2). Still to build: the capture form (category from `categories.json`, action, severity, criterion) and the local server that appends events to the journals.
+2. **CI writes.** Push re-anchorings to pull request branches, or only offer them as an artifact? Proposed default: push.
+3. **Protected branch.** GitHub App or dedicated token for the post-merge maintenance pull request, and for pushing workflow files?
+4. **Thresholds.** `FUZZY_ACCEPT = 0.75` and the 80-code-point tolerance of the guard are starting points, to be calibrated on the first annotated chapters.
+5. **`book` and `cross_chapter` scopes.** Automatic rewrite in v2, or always split by a human?
+6. **Annotations on `PLAN.md` and `STYLE.md`.** The schema accepts any `.md` file of a book. Should they be annotated with the same tool, and should the judge then check consistency with the chapters already written?
+7. **Privacy of threads.** Comments are public if the repository is. No private field is planned.
+8. **Recategorization.** Is a dedicated `recategorized` event worth adding, rather than resolving as `duplicate` and re-creating?
+9. **Per-book categories.** The `workshop`, `listing` and `math` additions on `feat/reader` are proposals awaiting validation.
 
-## Annexe A. Lecture de l'exemple
+## Appendix A. Reading the example
 
-[`example.jsonl`](example.jsonl) déroule un cycle complet sur `fondamentaux-machine-learning/03-ch02.md`, avec les citations et positions réelles du chapitre au commit `60457ca`. Les SHA postérieurs sont fictifs.
+[`example.jsonl`](example.jsonl) walks through a full cycle on `fondamentaux-machine-learning/03-ch02.md`, with the chapter's real quotes and positions at commit `60457ca`. Later SHAs and pull request number 12 are fictitious.
 
-| # | Événement | Ce qu'il montre |
+Quotes (`exact`, `prefix`, `suffix`) are French because they are copied from the book. Annotation comments (`body`, `acceptance_criteria`, `suggested_text`, thread replies) are also in French on purpose: they are editorial content addressed to a French-speaking author and passed to a model that writes French. Field names, enum values and category ids are English.
+
+| # | Event | What it shows |
 |---|---|---|
-| 1 | `created` A, `style`, `replace` | Accord fautif (« aucun des deux » pour des variables), `suggested_text` |
-| 2 | `created` B, `clarify`, `rewrite` | Métaphore opaque, `acceptance_criteria`, `style_rule` |
-| 3 | `created` C, portée `section`, `example` | Remarque qui ne tient pas dans un passage |
-| 4-5 | `status_changed` A et B → `in_progress` | Ouverture d'un lot (`batch_id`) |
-| 6-7 | `commented` par l'IA rédactrice | Compte rendu `addressed`, `commit_sha` du lot |
-| 8 | `commented` par le juge sur B | `partially_addressed` : le critère n'est pas rempli |
-| 9 | `commented` humain, `reply_to` | Réponse au juge |
-| 10 | `resolved` A, `fixed`, `pending`, PR 12 | Résolution avant fusion |
-| 11 | `status_changed` B → `open` | Retour au prochain lot |
-| 12 | `resolution_recorded` A | SHA du squash renseigné par la CI |
-| 13 | `reanchored` B, `drifted`, `fuzzy`, 0,78 | La citation a changé avec la réécriture partielle |
-| 14 | `reanchored` B, `manual`, `exact` | Confirmation humaine du candidat |
+| 1 | `created` A, `style`, `replace` | Wrong agreement (« aucun des deux » for feminine « variables »), `suggested_text` |
+| 2 | `created` B, `clarify`, `rewrite` | Opaque metaphor, `acceptance_criteria`, `style_rule` |
+| 3 | `created` C, `section` scope, `example` | A remark that does not fit a passage |
+| 4-5 | `status_changed` A and B → `in_progress` | Start of a batch (`batch_id`) |
+| 6-7 | `commented` by the AI writer | `addressed` report, batch `commit_sha` |
+| 8 | `commented` by the judge on B | `partially_addressed`: the criterion is not met |
+| 9 | Human `commented`, `reply_to` | Reply to the judge |
+| 10 | `resolved` A, `fixed`, `pending`, PR 12 | Resolution before merge |
+| 11 | `status_changed` B → `open` | Back to the next batch |
+| 12 | `resolution_recorded` A | Squash SHA recorded by CI |
+| 13 | `reanchored` B, `drifted`, `fuzzy`, 0.78 | The quote changed with the partial rewrite |
+| 14 | `reanchored` B, `manual`, `exact` | Human confirmation of the candidate |
 
-Dans le dépôt, ces lignes vivraient dans `fondamentaux-machine-learning/.annotations/03-ch02.jsonl`, dans l'ordre de leur ajout.
+In the repository, these lines would live in `fondamentaux-machine-learning/.annotations/03-ch02.jsonl`, in the order they were appended. All three categories used (`style`, `clarify`, `example`) belong to the base list, so they are valid for every book.
