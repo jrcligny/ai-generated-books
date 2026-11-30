@@ -1,4 +1,4 @@
-// API publique de la liseuse.
+// Public API of the reader.
 export { render, buildMatchers, DEFAULT_CALLOUTS } from './render.ts';
 export type { RenderOptions, RenderResult, Heading, CrossrefQuery, CrossrefType, GlossaryState } from './render.ts';
 export {
@@ -8,7 +8,7 @@ export type { SourceMap, SourceMapBlock, Run } from './sourcemap.ts';
 export { normalizeSource, slug, termId, pluralCandidates } from './text.ts';
 export { listBooks, loadBook, loadReaderConfig, bookFromReadme, chaptersOf, classify, compareBookWithReadme } from './books.ts';
 export { loadGlossary, parseGlossaryMarkdown, generateGlossaryMarkdown, enrichEntries } from './glossary.ts';
-export { getCategories, resolveCategories, loadBaseCategories, checkAnnotationCategories } from './categories.ts';
+export { getCategories, resolveCategories, loadBaseCategories, checkAnnotationCategories, PROTECTED_CATEGORIES } from './categories.ts';
 export { runChecks } from './checks.ts';
-export { buildSite } from './site/build.ts';
+export { buildSiteModel } from './site/model.ts';
 export type * from './types.ts';

@@ -3,41 +3,43 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { classify, bookFromReadme, compareBookWithReadme, loadBook, listBooks } from '../src/books.ts';
-import { resolveCategories, getCategories, checkAnnotationCategories } from '../src/categories.ts';
+import { resolveCategories, getCategories, checkAnnotationCategories, PROTECTED_CATEGORIES } from '../src/categories.ts';
 import { runChecks } from '../src/checks.ts';
 import { ROOT } from './helpers.ts';
 
-test('classify : slugs par rôle', () => {
-  assert.deepEqual(classify('Ouverture de la partie III'), { id: 'partie-3', kind: 'partie', number: 3 });
-  assert.equal(classify('Chapitre 12 — Savoir').id, 'chapitre-12');
-  assert.equal(classify('Annexe A. Solutions des exercices').id, 'annexe-a');
-  assert.equal(classify('Glossaire français-anglais').id, 'glossaire');
+test('classify: English role-based slugs', () => {
+  assert.deepEqual(classify('Ouverture de la partie III'), { id: 'part-3', kind: 'part', number: 3 });
+  assert.equal(classify('Chapitre 12 — Savoir').id, 'chapter-12');
+  assert.equal(classify('Annexe A. Solutions des exercices').id, 'appendix-a');
+  assert.equal(classify('Glossaire français-anglais').id, 'glossary');
   assert.equal(classify('Préface').id, 'preface');
 });
 
-test('README : chapitres planifiés lus dans le tableau « À venir », placés avant les annexes', () => {
+test('README: planned chapters come from the « À venir » table, before the back matter', () => {
   const b = bookFromReadme(ROOT, 'fondamentaux-machine-learning');
   const ids = b.parts.map((p) => p.id);
-  assert.ok(ids.indexOf('partie-7') < ids.indexOf('annexe-et-glossaire'));
-  const planned = b.parts.flatMap((p) => p.chapters).filter((c) => c.status === 'planifie');
+  assert.ok(ids.indexOf('part-7') < ids.indexOf('back-matter'));
+  const planned = b.parts.flatMap((p) => p.chapters).filter((c) => c.status === 'planned');
   assert.equal(planned.length, 24);
   assert.equal(b.caption_style, 'dot');
   assert.equal(bookFromReadme(ROOT, 'construire-agent-conversationnel').caption_style, 'dash');
 });
 
-test('les contrôles CI passent sur le dépôt', () => {
+test('CI checks pass on the repository', () => {
   for (const r of runChecks(ROOT)) assert.deepEqual(r.errors, [], r.name);
 });
 
-test('book.yml et books.yml sont lus quand ils existent', () => {
+test('books.yml and book.yml are read when present', () => {
   const books = listBooks(ROOT);
   assert.equal(books.length, 3);
   const b = loadBook(ROOT, books[0]);
   assert.ok(b.parts.length > 3);
+  assert.equal(b.parts[0].id, 'front-matter');
 });
 
-test('concordance README ↔ book.yml : un écart est signalé', () => {
+test('README ↔ book.yml consistency: a mismatch is reported', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'reader-'));
   cpSync(join(ROOT, 'construire-coding-agent'), join(tmp, 'b'), { recursive: true });
   writeFileSync(join(tmp, 'b', 'README.md'), '# B\n\n- [Préface](00-preface.md)\n- [Chapitre 1. Autre titre](02-ch01.md)\n');
@@ -46,36 +48,73 @@ test('concordance README ↔ book.yml : un écart est signalé', () => {
   assert.match(errs[0], /position 2/);
 });
 
-const BASE = [
-  { id: 'style', label: 'Style', color: '#000', default_action: 'rewrite', description: '' },
-  { id: 'cut', label: 'Couper', color: '#111', default_action: 'remove', description: '' },
-];
+const cat = (id: string, extra = {}) => ({ id, label: id, color: '#000', default_action: 'rewrite', ...extra });
+const BASE = [cat('structure'), cat('fact_check'), cat('example'), cat('style'), cat('cut', { default_action: 'remove' })];
 
-test('catégories : extends / add / remove / override', () => {
+test('categories: extends / add / remove / override', () => {
   const r = resolveCategories(BASE, {
-    extends: 'base', remove: ['cut'], override: { style: { label: 'Style O’Reilly' } },
-    add: [{ id: 'math', label: 'Calcul', color: '#222', default_action: 'verify', description: '' }],
+    extends: 'base', remove: ['cut'], override: { style: { label: 'House style', label_fr: 'Style maison' } },
+    add: [{ id: 'math', label: 'Formula', color: '#222', default_action: 'verify' }], // description is optional
   });
-  assert.deepEqual(r.map((c) => `${c.id}:${c.label}`), ['style:Style O’Reilly', 'math:Calcul']);
-  assert.throws(() => resolveCategories(BASE, { remove: ['nope'] }), /inconnue/);
-  assert.throws(() => resolveCategories(BASE, { add: [BASE[0]] }), /déjà présente/);
+  assert.deepEqual(r.map((c) => `${c.id}:${c.label}`), ['structure:structure', 'fact_check:fact_check', 'example:example', 'style:House style', 'math:Formula']);
+  assert.equal(r.find((c) => c.id === 'style')!.label_fr, 'Style maison');
+  assert.throws(() => resolveCategories(BASE, { remove: ['nope'] }), /unknown category/);
+  assert.throws(() => resolveCategories(BASE, { add: [BASE[3]] }), /already exists/);
+  assert.throws(() => resolveCategories(BASE, { add: [cat('Bad-Id')] }), /invalid id/);
+  assert.throws(() => resolveCategories(BASE, { add: [{ id: 'x', label: 'X', color: '#000' } as any] }), /no default_action/);
+  assert.throws(() => resolveCategories(BASE, { override: { style: { id: 'other' } as any } }), /cannot change its id/);
+  assert.throws(() => resolveCategories(BASE, { extends: 'other' as any }), /extends/);
 });
 
-test('catégories résolues par livre dans le dépôt', () => {
-  const ml = getCategories('fondamentaux-machine-learning', ROOT).map((c) => c.id);
-  assert.ok(ml.includes('math') && ml.includes('style'));
-  assert.ok(!getCategories('construire-coding-agent', ROOT).map((c) => c.id).includes('math'));
+test('categories: structure, fact_check and example cannot be removed (SPEC §6.1)', () => {
+  assert.deepEqual([...PROTECTED_CATEGORIES], ['structure', 'fact_check', 'example']);
+  for (const id of PROTECTED_CATEGORIES) assert.throws(() => resolveCategories(BASE, { remove: [id] }), /protected/);
+  assert.throws(() => resolveCategories(BASE, { extends: 'none', add: [cat('math')] }), /protected categories missing: structure, fact_check, example/);
+  const ok = resolveCategories(BASE, { extends: 'none', add: [cat('structure'), cat('fact_check'), cat('example')] });
+  assert.equal(ok.length, 3);
 });
 
-test('check CI : catégorie inconnue dans un journal .annotations', () => {
+test('categories resolved per book in the repository', () => {
+  const ml = getCategories('fondamentaux-machine-learning', ROOT);
+  assert.ok(ml.some((c) => c.id === 'math') && ml.some((c) => c.id === 'style'));
+  for (const c of ml) assert.ok(/^[A-Z]/.test(c.label) && c.label_fr, `${c.id}: English label + label_fr`);
+  assert.ok(!getCategories('construire-coding-agent', ROOT).some((c) => c.id === 'math'));
+});
+
+function fixture() {
   const tmp = mkdtempSync(join(tmpdir(), 'reader-'));
   mkdirSync(join(tmp, 'annotations'));
-  writeFileSync(join(tmp, 'annotations', 'categories.base.yml'), 'categories:\n  - {id: style, label: Style, color: "#000", default_action: rewrite, description: x}\n');
-  mkdirSync(join(tmp, 'livre', '.annotations'), { recursive: true });
-  writeFileSync(join(tmp, 'livre', 'annotation-categories.yml'), 'extends: base\nadd:\n  - {id: math, label: Calcul, color: "#111", default_action: verify, description: y}\n');
-  writeFileSync(join(tmp, 'livre', '.annotations', '03-ch02.jsonl'),
-    '{"type":"created","category":"style"}\n{"type":"created","category":"math"}\n{"type":"commented","body":"ok"}\n{"type":"created","category":"workshop"}\n');
-  const errs = checkAnnotationCategories(tmp, 'livre');
+  writeFileSync(join(tmp, 'annotations', 'categories.base.yml'), `categories:
+  - {id: structure, label: Structure, color: "#000", default_action: rewrite}
+  - {id: fact_check, label: Fact check, color: "#000", default_action: verify}
+  - {id: example, label: Example, color: "#000", default_action: rewrite}
+  - {id: style, label: Style, color: "#000", default_action: rewrite}
+`);
+  mkdirSync(join(tmp, 'book', '.annotations'), { recursive: true });
+  return tmp;
+}
+
+test('check: unknown category, read only from the top-level category of created events', () => {
+  const tmp = fixture();
+  writeFileSync(join(tmp, 'book', 'annotation-categories.yml'), 'extends: base\nadd:\n  - {id: math, label: Formula, color: "#111", default_action: verify}\n');
+  writeFileSync(join(tmp, 'book', '.annotations', '03-ch02.jsonl'),
+    '{"type":"created","category":"style"}\n{"type":"created","category":"math"}\n{"type":"commented","category":"whatever"}\n{"type":"edited","patch":{"category":"nope"}}\n{"type":"created","category":"workshop"}\n');
+  const errs = checkAnnotationCategories(tmp, 'book');
   assert.equal(errs.length, 1);
-  assert.match(errs[0], /03-ch02\.jsonl:4 : catégorie « workshop »/);
+  assert.match(errs[0], /03-ch02\.jsonl:5: category "workshop" is not in the book's resolved list/);
+});
+
+test('check: a deprecated category stays valid in old events, refused in new created events', () => {
+  const tmp = fixture();
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: tmp, stdio: 'pipe' });
+  git('init', '-q'); git('config', 'user.email', 't@example.com'); git('config', 'user.name', 't');
+  const log = join(tmp, 'book', '.annotations', 'x.jsonl');
+  writeFileSync(log, '{"type":"created","category":"style"}\n');
+  git('add', '-A'); git('commit', '-qm', 'base');
+  writeFileSync(join(tmp, 'book', 'annotation-categories.yml'), 'extends: base\noverride:\n  style: {deprecated: true}\n');
+  writeFileSync(log, '{"type":"created","category":"style"}\n{"type":"created","category":"structure"}\n{"type":"created","category":"style","id":"new"}\n');
+  assert.deepEqual(checkAnnotationCategories(tmp, 'book'), [], 'without a base ref, deprecated categories are only valid');
+  const errs = checkAnnotationCategories(tmp, 'book', { baseRef: 'HEAD' });
+  assert.equal(errs.length, 1);
+  assert.match(errs[0], /x\.jsonl:3: new "created" event uses deprecated category "style"/);
 });

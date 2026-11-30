@@ -1,5 +1,6 @@
-# À copier dans .github/workflows/reader.yml (voir tools/reader/README.md, « Publication »).
-name: Liseuse
+# Copy to .github/workflows/reader.yml (see tools/reader/README.md, "Publishing").
+# It lives here because the token used to push this branch has no `workflow` scope.
+name: Reader
 
 on:
   push:
@@ -11,38 +12,53 @@ permissions:
   contents: read
 
 concurrency:
-  group: liseuse-${{ github.ref }}
+  group: reader-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Contrôles, tests et build
+    name: Checks, tests and build
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: tools/reader
+    env:
+      # Site URL and base path for GitHub Pages (https://<owner>.github.io/<repo>/).
+      READER_SITE: https://${{ github.repository_owner }}.github.io
+      READER_BASE: /${{ github.event.repository.name }}/
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the deprecated-category check compares with the base branch
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: tools/reader/package-lock.json
       - run: npm ci
-      - name: Concordance README ↔ book.yml, glossary.yml ↔ glossaire, catégories d'annotation
-        run: npm run check
-      - name: Tests (dont fidélité texte rendu = slice du .md)
+      - name: Consistency checks (README ↔ book.yml, glossary.yml ↔ glossary page, annotation categories)
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            base="$(git merge-base HEAD "origin/${{ github.base_ref }}")"
+          else
+            base="${{ github.event.before }}"
+            git cat-file -e "$base^{commit}" 2>/dev/null || base=""
+          fi
+          npm run check -- ${base:+--base "$base"}
+      - name: Unit tests, including fidelity (rendered text = slice of the .md source)
         run: npm test
-      - name: Build du site
-        run: npm run build -- "$RUNNER_TEMP/site"
-      - name: Publier l'artefact Pages
+      - name: Build the site (Astro + Pagefind)
+        run: npm run build
+      - name: Post-build tests on dist/
+        run: npm run test:dist
+      - name: Upload the Pages artifact
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5
         with:
-          path: ${{ runner.temp }}/site
+          path: tools/reader/dist
 
   deploy:
-    name: Déploiement GitHub Pages
+    name: Deploy to GitHub Pages
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest

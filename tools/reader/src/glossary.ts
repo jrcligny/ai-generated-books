@@ -1,4 +1,4 @@
-// glossary.yml : lecture, extraction depuis le tableau Markdown existant, génération du .md.
+// glossary.yml: loading, extraction from the existing Markdown table, generation of the .md file.
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import YAML from 'yaml';
@@ -8,24 +8,24 @@ import { normalizeSource, stripMd, termId, pluralCandidates, tolerantPattern } f
 const HEADER_RE = /^\| *Terme français *\|/;
 
 function splitRow(line: string): string[] {
-  // | a | b | c | d |  → [a, b, c, d] (les cellules ne contiennent pas de « | »)
+  // | a | b | c | d |  → [a, b, c, d] (cells never contain "|")
   return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
 }
 
-/** Extrait un glossaire structuré depuis le Markdown existant (tableau à 4 colonnes). */
+/** Extracts a structured glossary from the existing Markdown (4-column table). */
 export function parseGlossaryMarkdown(md: string, file: string): Glossary {
   const src = normalizeSource(md);
   const lines = src.split('\n');
   const h = lines.findIndex((l) => HEADER_RE.test(l));
-  if (h === -1) throw new Error(`${file} : tableau « | Terme français | » introuvable`);
+  if (h === -1) throw new Error(`${file}: table "| Terme français |" not found`);
   const header = splitRow(lines[h]) as [string, string, string, string];
-  if (header.length !== 4) throw new Error(`${file} : l'en-tête doit avoir 4 colonnes`);
-  if (!/^\|(-+\|){4}$/.test(lines[h + 1])) throw new Error(`${file} : ligne de séparation inattendue : ${lines[h + 1]}`);
+  if (header.length !== 4) throw new Error(`${file}: the header must have 4 columns`);
+  if (!/^\|(-+\|){4}$/.test(lines[h + 1])) throw new Error(`${file}: unexpected separator line: ${lines[h + 1]}`);
   let i = h + 2;
   const rows: string[][] = [];
   for (; i < lines.length && lines[i].startsWith('|'); i++) {
     const r = splitRow(lines[i]);
-    if (r.length !== 4) throw new Error(`${file}:${i + 1} : ${r.length} colonnes au lieu de 4`);
+    if (r.length !== 4) throw new Error(`${file}:${i + 1}: ${r.length} columns instead of 4`);
     rows.push(r);
   }
   const seen = new Map<string, number>();
@@ -46,7 +46,7 @@ export function parseGlossaryMarkdown(md: string, file: string): Glossary {
   };
 }
 
-/** Génère le Markdown du glossaire depuis le YAML (sortie octet pour octet du fichier attendu). */
+/** Generates the glossary Markdown from the YAML (byte-for-byte the expected file). */
 export function generateGlossaryMarkdown(g: Glossary): string {
   const row = (cells: string[]) => `| ${cells.join(' | ')} |`;
   return [
@@ -67,10 +67,11 @@ export function loadGlossary(bookDir: string): Glossary | null {
 
 export function dumpGlossary(g: Glossary): string {
   const head = [
-    '# Glossaire du livre : source de vérité.',
-    `# Le fichier ${g.file} est généré depuis ce fichier : npm --prefix tools/reader run gen-glossary`,
-    '# Champs du renderer : forms (variantes), aliases (sigles, casse respectée), case_sensitive,',
-    '# link (auto : 1re occurrence par chapitre ; first : 1re occurrence du livre ; never), see (renvoi).',
+    '# Book glossary: source of truth. Entry content stays in the book language (French).',
+    `# ${g.file} is generated from this file: npm --prefix tools/reader run gen-glossary`,
+    '# Renderer fields: forms (variants), aliases (case-sensitive names), case_sensitive,',
+    '# link (auto: first occurrence per chapter; first: first occurrence in the book; never), see (cross-reference).',
+    '# Schema: tools/reader/SPEC.md, section "glossary.yml".',
     '',
   ].join('\n');
   return head + YAML.stringify(g, { lineWidth: 0, blockQuote: 'literal' });
@@ -79,9 +80,9 @@ export function dumpGlossary(g: Glossary): string {
 const COMMON_WORDS = new Set(['modèle', 'agent', 'outil', 'contexte', 'tour', 'cycle', 'exemple', 'variable', 'lot', 'cible', 'guide', 'prédiction', 'coût']);
 
 /**
- * Enrichit les entrées extraites avec les champs du renderer, à partir du texte du livre :
- * formes plurielles réellement employées, sigles sensibles à la casse, renvois « → voir »,
- * politique de lien pour les mots trop courants.
+ * Adds renderer fields to extracted entries, using the book text: plural forms
+ * actually used, case-sensitive acronyms, "→ voir" cross-references, and the
+ * link policy for words that are too common.
  */
 export function enrichEntries(entries: GlossaryEntry[], bookText: string): GlossaryEntry[] {
   const text = bookText.replace(/\*/g, '');
@@ -98,7 +99,7 @@ export function enrichEntries(entries: GlossaryEntry[], bookText: string): Gloss
     const forms: string[] = [];
     if (paren) {
       plain = paren[1];
-      // « moindre privilège (principe du) » → « principe du moindre privilège »
+      // "moindre privilège (principe du)" → "principe du moindre privilège"
       const inv = `${paren[2]} ${paren[1]}`;
       if (count(inv, false)) forms.push(inv);
     }

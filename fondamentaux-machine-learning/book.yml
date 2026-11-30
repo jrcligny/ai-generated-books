@@ -1,217 +1,217 @@
-# Structure du livre, lue par la liseuse (tools/reader).
-# Généré depuis README.md ; le check CI vérifie que les deux concordent.
-# id : slug d'URL stable ; aliases : anciens noms de fichiers.
+# Book structure read by the reader (tools/reader). Schema: tools/reader/SPEC.md, section "book.yml".
+# Generated from README.md; `npm run check` verifies both stay consistent (files, titles, statuses, order).
+# id: stable URL slug; status: written | planned; aliases: former file names. Titles stay in the book language.
 caption_style: dot
 parts:
-  - id: liminaire
+  - id: front-matter
     title: null
     chapters:
       - id: preface
         file: 00-preface.md
         title: Préface
-        status: redige
-  - id: partie-1
+        status: written
+  - id: part-1
     title: Partie I. Ajuster un modèle
     chapters:
-      - id: partie-1
+      - id: part-1
         file: 01-partie1.md
         number: 1
         title: Ouverture de la partie I
-        status: redige
-      - id: chapitre-1
+        status: written
+      - id: chapter-1
         file: 02-ch01.md
         number: 1
         title: Chapitre 1. Cadrer un problème avant d'entraîner quoi que ce soit
-        status: redige
-      - id: chapitre-2
+        status: written
+      - id: chapter-2
         file: 03-ch02.md
         number: 2
         title: "Chapitre 2. La régression linéaire : une somme pondérée"
-        status: redige
-      - id: chapitre-3
+        status: written
+      - id: chapter-3
         file: 04-ch03.md
         number: 3
         title: Chapitre 3. La fonction de coût et la descente de gradient
-        status: redige
-  - id: partie-2
+        status: written
+  - id: part-2
     title: Partie II. Préparer, diagnostiquer, contraindre
     chapters:
-      - id: partie-2
+      - id: part-2
         file: 05-partie2.md
         number: 2
         title: Ouverture de la partie II
-        status: redige
-      - id: chapitre-4
+        status: written
+      - id: chapter-4
         file: 06-ch04.md
         number: 4
         title: Chapitre 4. Préparer les données et construire les variables
-        status: redige
-      - id: chapitre-5
+        status: written
+      - id: chapter-5
         file: 07-ch05.md
         number: 5
         title: Chapitre 5. Polynômes, sous-apprentissage, surapprentissage
-        status: redige
-      - id: chapitre-6
+        status: written
+      - id: chapter-6
         file: 08-ch06.md
         number: 6
         title: Chapitre 6. La régression logistique et la frontière de décision
-        status: redige
-      - id: chapitre-7
+        status: written
+      - id: chapter-7
         file: 09-ch07.md
         number: 7
         title: Chapitre 7. Évaluer sans se tromper soi-même
-        status: redige
-      - id: chapitre-8
+        status: written
+      - id: chapter-8
         file: 10-ch08.md
         number: 8
         title: "Chapitre 8. Régulariser : L2, L1 et early stopping"
-        status: redige
-  - id: partie-3
+        status: written
+  - id: part-3
     title: Partie III. Choisir et régler
     chapters:
-      - id: partie-3
+      - id: part-3
         file: 11-partie3.md
         number: 3
         title: Partie III. Choisir et régler
-        status: planifie
-      - id: chapitre-9
+        status: planned
+      - id: chapter-9
         file: 12-ch09.md
         number: 9
         title: Chapitre 9. Arbres de décision et gradient boosting
-        status: planifie
-      - id: chapitre-10
+        status: planned
+      - id: chapter-10
         file: 13-ch10.md
         number: 10
         title: Chapitre 10. Validation croisée et hyperparamètres
-        status: planifie
-      - id: chapitre-11
+        status: planned
+      - id: chapter-11
         file: 14-ch11.md
         number: 11
         title: Chapitre 11. Calibrer une probabilité
-        status: planifie
-  - id: partie-4
+        status: planned
+  - id: part-4
     title: Partie IV. Sans étiquette
     chapters:
-      - id: partie-4
+      - id: part-4
         file: 15-partie4.md
         number: 4
         title: Partie IV. Sans étiquette
-        status: planifie
-      - id: chapitre-12
+        status: planned
+      - id: chapter-12
         file: 16-ch12.md
         number: 12
         title: "Chapitre 12. Grouper sans cible : k-means, hiérarchie, DBSCAN"
-        status: planifie
-      - id: chapitre-13
+        status: planned
+      - id: chapter-13
         file: 17-ch13.md
         number: 13
         title: "Chapitre 13. Réduire la dimension : PCA, t-SNE, UMAP"
-        status: planifie
-      - id: chapitre-14
+        status: planned
+      - id: chapter-14
         file: 18-ch14.md
         number: 14
         title: Chapitre 14. Détecter une anomalie
-        status: planifie
-      - id: chapitre-15
+        status: planned
+      - id: chapter-15
         file: 19-ch15.md
         number: 15
         title: Chapitre 15. Embeddings et représentations
-        status: planifie
-      - id: chapitre-16
+        status: planned
+      - id: chapter-16
         file: 20-ch16.md
         number: 16
         title: Chapitre 16. Apprendre sans cible explicite
-        status: planifie
-  - id: partie-5
+        status: planned
+  - id: part-5
     title: Partie V. Réseaux, jusqu'au Transformer
     chapters:
-      - id: partie-5
+      - id: part-5
         file: 21-partie5.md
         number: 5
         title: Partie V. Réseaux, jusqu'au Transformer
-        status: planifie
-      - id: chapitre-17
+        status: planned
+      - id: chapter-17
         file: 24-ch17.md
         number: 17
         title: Chapitre 17. Du neurone au réseau
-        status: planifie
-      - id: chapitre-18
+        status: planned
+      - id: chapter-18
         file: 25-ch18.md
         number: 18
         title: Chapitre 18. Autoencodeurs
-        status: planifie
-      - id: chapitre-19
+        status: planned
+      - id: chapter-19
         file: 26-ch19.md
         number: 19
         title: Chapitre 19. Le Transformer
-        status: planifie
-  - id: partie-6
+        status: planned
+  - id: part-6
     title: Partie VI. Renforcement
     chapters:
-      - id: partie-6
+      - id: part-6
         file: 27-partie6.md
         number: 6
         title: Partie VI. Renforcement
-        status: planifie
-      - id: chapitre-20
+        status: planned
+      - id: chapter-20
         file: 28-ch20.md
         number: 20
         title: Chapitre 20. Un agent, une récompense, une politique
-        status: planifie
-      - id: chapitre-21
+        status: planned
+      - id: chapter-21
         file: 29-ch21.md
         number: 21
         title: "Chapitre 21. Explorer et exploiter : les bandits"
-        status: planifie
-      - id: chapitre-22
+        status: planned
+      - id: chapter-22
         file: 30-ch22.md
         number: 22
         title: Chapitre 22. Q-learning
-        status: planifie
-      - id: chapitre-23
+        status: planned
+      - id: chapter-23
         file: 31-ch23.md
         number: 23
         title: Chapitre 23. Gradients de politique
-        status: planifie
-      - id: chapitre-24
+        status: planned
+      - id: chapter-24
         file: 32-ch24.md
         number: 24
         title: Chapitre 24. RLHF et DPO
-        status: planifie
-  - id: partie-7
+        status: planned
+  - id: part-7
     title: Partie VII. Mettre en service
     chapters:
-      - id: partie-7
+      - id: part-7
         file: 33-partie7.md
         number: 7
         title: Partie VII. Mettre en service
-        status: planifie
-      - id: chapitre-25
+        status: planned
+      - id: chapter-25
         file: 34-ch25.md
         number: 25
         title: "Chapitre 25. Production : pipeline, dérive et pièges"
-        status: planifie
-      - id: chapitre-26
+        status: planned
+      - id: chapter-26
         file: 35-ch26.md
         number: 26
         title: "Chapitre 26. Fairness : ce que les données transmettent"
-        status: planifie
+        status: planned
   - id: conclusion
     title: Conclusion
     chapters:
       - id: conclusion
         file: 36-conclusion.md
         title: Conclusion
-        status: planifie
-  - id: annexe-et-glossaire
+        status: planned
+  - id: back-matter
     title: Annexe et glossaire
     chapters:
-      - id: annexe-a
+      - id: appendix-a
         file: 22-annexe-a-solutions.md
         number: A
         title: Annexe A. Solutions des exercices
-        status: redige
-      - id: glossaire
+        status: written
+      - id: glossary
         file: 23-glossaire.md
         title: Glossaire français-anglais
-        status: redige
+        status: written

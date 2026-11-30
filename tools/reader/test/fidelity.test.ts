@@ -1,4 +1,4 @@
-// Fidélité : chaque segment de la source map relie un texte rendu identique au passage du .md.
+// Fidelity: every source map run links a rendered text to the identical passage of the .md file.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { render } from '../src/render.ts';
@@ -7,7 +7,7 @@ import { allPages, blockTexts, read } from './helpers.ts';
 
 const pages = allPages();
 
-test('au moins 60 pages rédigées sont testées', () => {
+test('at least 60 written pages are tested', () => {
   assert.ok(pages.length >= 60, String(pages.length));
 });
 
@@ -21,13 +21,13 @@ for (const p of pages) {
       isGlossaryPage: p.chapter.kind === 'glossaire',
     });
     const texts = blockTexts(r.html);
-    assert.equal(texts.size, r.sourceMap.blocks.length, 'nombre de blocs');
+    assert.equal(texts.size, r.sourceMap.blocks.length, 'block count');
     let mapped = 0, visible = 0;
     for (const b of r.sourceMap.blocks) {
       const t = texts.get(b.sid)!;
       assert.ok(t, `bloc ${b.sid} absent du HTML`);
       assert.equal(t.text.length, b.length, `${b.sid} : longueur du textContent`);
-      assert.equal(t.generatedText, '', `${b.sid} : texte généré dans un bloc annotable`);
+      assert.equal(t.generatedText, '', `${b.sid}: generated text inside an annotatable block`);
       for (const [o, s, l] of b.runs) {
         assert.equal(t.text.slice(o, o + l), r.source.slice(s, s + l), `${b.sid} : segment [${o}, ${s}, ${l}]`);
         assert.ok(s >= b.start && s + l <= b.end, `${b.sid} : segment hors du bloc`);
@@ -35,12 +35,12 @@ for (const p of pages) {
       }
       visible += t.text.length;
     }
-    // presque tout le texte visible est relié à la source (le reste : espaces de fin de ligne, entités)
+    // almost all visible text is linked to the source (the rest: trailing spaces, entities)
     assert.ok(mapped / Math.max(1, visible) > 0.99, `couverture ${(100 * mapped / visible).toFixed(2)} %`);
   });
 }
 
-test('sélection rendue → plage source → sélection rendue (aller-retour)', () => {
+test('rendered selection → source range → rendered selection (round trip)', () => {
   const path = 'fondamentaux-machine-learning/03-ch02.md';
   const r = render(read(path));
   const texts = blockTexts(r.html);
@@ -54,7 +54,7 @@ test('sélection rendue → plage source → sélection rendue (aller-retour)', 
   assert.deepEqual(back, [{ sid, start: at, end: at + phrase.length }]);
 });
 
-test('une sélection qui traverse une emphase inclut les marques Markdown dans la citation', () => {
+test('a selection across emphasis includes the Markdown markers in the quote', () => {
   const r = render('Une *régression linéaire* (*linear regression*) décide.');
   const [[sid, t]] = [...blockTexts(r.html)];
   const a = t.text.indexOf('Une'), z = t.text.indexOf(' décide');
@@ -62,16 +62,16 @@ test('une sélection qui traverse une emphase inclut les marques Markdown dans l
   assert.equal(range.exact, 'Une *régression linéaire* (*linear regression*)');
 });
 
-test('positions en points de code (SPEC §5.2) avec un caractère hors BMP', () => {
+test('positions in code points (SPEC §5.2) with a non-BMP character', () => {
   const r = render('Avant 🙂 le mot cible.');
   const [[sid, t]] = [...blockTexts(r.html)];
   const at = t.text.indexOf('cible');
   const range = renderedRangeToSource(r.sourceMap, r.source, sid, at, sid, at + 5)!;
   assert.equal(range.exact, 'cible');
-  assert.equal(range.start - range.startCp, 1, 'l’émoji compte 2 unités UTF-16 et 1 point de code');
+  assert.equal(range.start - range.startCp, 1, 'the emoji is 2 UTF-16 units and 1 code point');
 });
 
-test('le rendu ne modifie pas la source : CRLF et NFD sont normalisés, les positions portent sur la source normalisée', () => {
+test('rendering does not alter the source: CRLF and NFD are normalised, positions refer to the normalised source', () => {
   const r = render('# Titre\r\n\r\nE\u0301te\u0301.\r\n');
   assert.equal(r.source, '# Titre\n\nÉté.\n'.normalize('NFC'));
   const p = r.sourceMap.blocks.find((b) => b.tag === 'p')!;

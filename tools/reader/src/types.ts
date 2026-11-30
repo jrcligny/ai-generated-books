@@ -1,65 +1,65 @@
-// Types partagés par le renderer, le site et l'outil d'annotation.
+// Types shared by the renderer, the site and the annotation tool.
 
 export type LinkPolicy = 'auto' | 'first' | 'never';
 export type Density = 'chapter' | 'section' | 'all' | 'none';
 
 export interface GlossaryEntry {
-  /** Identifiant stable (slug du terme) */
+  /** Stable id (slug of the term) */
   id: string;
-  /** Terme tel qu'il figure dans la colonne 1 du tableau (Markdown) */
+  /** Term as written in column 1 of the table (raw Markdown) */
   term: string;
-  /** Colonne 2, Markdown brut */
+  /** Column 2, raw Markdown */
   en: string;
-  /** Colonne 3, Markdown brut */
+  /** Column 3, raw Markdown */
   definition: string;
-  /** Colonne 4, Markdown brut (« chap. 3 », « 8 », « Préface »…) */
+  /** Column 4, raw Markdown ("chap. 3", "8", "Préface"…) */
   introduced: string;
-  /** Formes fléchies ou variantes reconnues dans le texte (texte brut) */
+  /** Inflected forms or variants recognised in the text (plain text) */
   forms?: string[];
-  /** Sigles ou autres noms, reconnus en respectant la casse */
+  /** Acronyms or other names, matched case-sensitively */
   aliases?: string[];
-  /** Respecter la casse pour le terme et ses formes (sigles, noms propres) */
+  /** Match the term and its forms case-sensitively (acronyms, proper nouns) */
   case_sensitive?: boolean;
-  /** auto : selon la densité ; first : seulement la 1re occurrence du livre ; never : jamais lié */
+  /** auto: per the density setting; first: first occurrence in the book only; never: never linked */
   link?: LinkPolicy;
-  /** Renvoi « → voir » : id de l'entrée cible */
+  /** "→ voir" cross-reference: id of the target entry */
   see?: string;
 }
 
 export interface Glossary {
   schema: 1;
-  /** Fichier Markdown généré à partir de ce YAML */
+  /** Markdown file generated from this YAML */
   file: string;
-  /** Markdown avant le tableau principal (titre, introduction, légende) */
+  /** Markdown before the main table (title, introduction, caption) */
   preamble: string;
-  /** En-tête du tableau (4 colonnes) */
+  /** Table header (4 columns) */
   header: [string, string, string, string];
   entries: GlossaryEntry[];
-  /** Markdown après le tableau principal (notes, index anglais-français…) */
+  /** Markdown after the main table (notes, English-French index…) */
   postamble?: string;
-  /** Index anglais-français généré depuis les entrées, inséré dans le postamble à la place de {{index}} */
-  index?: { header: [string, string]; rows: [string, string][] };
 }
 
-export type ChapterStatus = 'redige' | 'planifie';
-export type ChapterKind = 'preface' | 'partie' | 'chapitre' | 'conclusion' | 'annexe' | 'glossaire' | 'autre';
+export type ChapterStatus = 'written' | 'planned';
+export type ChapterKind = 'preface' | 'part' | 'chapter' | 'conclusion' | 'appendix' | 'glossary' | 'other';
 
 export interface Chapter {
-  /** Slug d'URL, stable : preface, partie-1, chapitre-2, annexe-a, glossaire, conclusion */
+  /** Stable URL slug: preface, part-1, chapter-2, appendix-a, glossary, conclusion */
   id: string;
-  /** Fichier Markdown relatif au dossier du livre (absent ou futur si planifié) */
+  /** Markdown file, relative to the book folder (future name when planned) */
   file: string;
   kind?: ChapterKind;
-  /** Numéro (chapitre : entier ; partie : chiffre romain converti ; annexe : lettre) */
+  /** Number (chapter: integer; part: Roman numeral as integer; appendix: letter) */
   number?: number | string;
+  /** Title as listed in the book README (book language) */
   title: string;
   status: ChapterStatus;
-  /** Anciens noms de fichiers (renommages) */
+  /** Former file names (renames) */
   aliases?: string[];
 }
 
 export interface Part {
   id: string;
+  /** Section title from the README (book language); null for front matter */
   title: string | null;
   chapters: Chapter[];
 }
@@ -78,14 +78,21 @@ export interface Book {
 export interface ReaderConfig {
   glossary_link_density: Density;
   crossrefs: boolean;
-  /** Libellé en gras d'ouverture d'encadré → type CSS */
+  /** Bold callout label (book language) → callout type */
   callouts: Record<string, string>;
 }
 
 export interface Category {
   id: string;
+  /** English label shown in the UI */
   label: string;
+  /** Optional French label */
+  label_fr?: string;
   color: string;
+  /** One of the actions of the annotation SPEC §6.2 */
   default_action: string;
-  description: string;
+  /** When to use the category (English); help text in the UI, passed to the AI */
+  description?: string;
+  /** Kept for existing events, refused for new annotations */
+  deprecated?: boolean;
 }

@@ -1,5 +1,5 @@
-// Rendu Markdown → HTML partagé par le site et l'outil d'annotation.
-// Fonction pure : aucune lecture de fichier, tout le contexte passe par les options.
+// Markdown → HTML rendering shared by the site and the annotation tool.
+// Pure function: no file access, all context comes through the options.
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
@@ -13,32 +13,32 @@ import type { Density, GlossaryEntry } from './types.ts';
 
 type HNode = any;
 
-export type CrossrefType = 'chapitre' | 'partie' | 'annexe' | 'figure' | 'tableau' | 'exemple';
-export interface CrossrefQuery { type: CrossrefType; /** numéro de chapitre, chiffre romain, lettre d'annexe ou « 2-1 » */ key: string }
+export type CrossrefType = 'chapter' | 'part' | 'appendix' | 'figure' | 'table' | 'example';
+export interface CrossrefQuery { type: CrossrefType; /** chapter number, part number (Roman numeral converted), appendix letter (lower case) or "2-1" */ key: string }
 
 export interface GlossaryState {
-  /** Entrées déjà liées dans le livre (politique « first ») */
+  /** Entries already linked in the book ("first" policy) */
   linkedInBook: Set<string>;
 }
 
 export interface RenderOptions {
-  /** Chemin du source, recopié dans la source map */
+  /** Source path, copied into the source map */
   path?: string;
-  /** Entrées de glossaire à reconnaître */
+  /** Glossary entries to recognise */
   glossary?: GlossaryEntry[];
-  /** URL de l'entrée de glossaire (défaut : #id) */
+  /** URL of a glossary entry (default: #id) */
   glossaryHref?: (entryId: string) => string;
-  /** État partagé entre les pages d'un livre */
+  /** State shared by the pages of a book */
   glossaryState?: GlossaryState;
-  /** Densité des renvois (défaut : chapter = 1re occurrence par page) */
+  /** Link density (default: chapter = first occurrence per page) */
   density?: Density;
-  /** Réécriture des liens Markdown (ex. 03-ch02.md#x → ../chapitre-2/#x). null : laisser tel quel. */
+  /** Rewrites Markdown links (e.g. 03-ch02.md#x → /book/chapter-2/#x). Returning null leaves the link unchanged. */
   resolveLink?: (href: string) => string | null;
-  /** Résolution des renvois textuels (« le Chapitre 4 », « Figure 2-1 »). null : pas de lien. false : désactivé. */
+  /** Resolves textual cross-references ("le Chapitre 4", "Figure 2-1"). null: no link. false: disabled. */
   crossref?: ((q: CrossrefQuery) => string | null) | false;
-  /** Libellé d'encadré → type (« Point clé » → key) */
+  /** Callout label → type ("Point clé" → key) */
   callouts?: Record<string, string>;
-  /** Page du glossaire : ids sur les lignes, pas de renvois vers soi */
+  /** Glossary page: ids on table rows, no links to itself */
   isGlossaryPage?: boolean;
 }
 
@@ -47,17 +47,17 @@ export interface Heading { depth: number; id: string; text: string }
 export interface RenderResult {
   html: string;
   sourceMap: SourceMap;
-  /** Source normalisée (LF, NFC) sur laquelle portent les positions */
+  /** Normalised source (LF, NFC) that positions refer to */
   source: string;
   title: string;
   headings: Heading[];
-  /** Ids présents dans la page (titres, légendes, définitions) */
+  /** Ids present in the page (headings, captions, definitions) */
   anchors: string[];
-  /** Renvois de glossaire posés : entrée → nombre */
+  /** Glossary links emitted: entry → count */
   glossaryLinks: Record<string, number>;
-  /** Définitions trouvées : entrée → ancre */
+  /** Definitions found: entry → anchor */
   definitions: Record<string, string>;
-  /** Liens produits par les renvois textuels */
+  /** Links produced by textual cross-references */
   crossrefs: { text: string; href: string }[];
 }
 
@@ -78,7 +78,7 @@ const BLOCK_TAGS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'td', 'th',
 const CONTAINER_TAGS = new Set(['ul', 'ol', 'blockquote', 'table', 'thead', 'tbody', 'tr', 'div', 'section', 'li']);
 const NO_LINK_ANCESTORS = new Set(['a', 'code', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'dfn']);
 
-/** Rend un fichier Markdown. */
+/** Renders one Markdown file. */
 export function render(markdown: string, opts: RenderOptions = {}): RenderResult {
   const source = normalizeSource(markdown);
   const ctx: Ctx = {
@@ -127,7 +127,7 @@ function transform(tree: HNode, ctx: Ctx) {
 
 // ---------------------------------------------------------------- positions
 
-/** Attache à chaque nœud texte les segments qui le relient à la source. */
+/** Attaches to every text node the runs that link it to the source. */
 function attachRuns(tree: HNode, source: string) {
   const walk = (node: HNode, range: [number, number] | null, inCode: boolean) => {
     const pos = node.position?.start?.offset != null ? [node.position.start.offset, node.position.end.offset] as [number, number] : null;
@@ -136,7 +136,7 @@ function attachRuns(tree: HNode, source: string) {
     if (node.type === 'text') {
       if (r) {
         let [a, b] = r;
-        // bloc de code clôturé : sauter la ligne d'ouverture ```lang
+        // fenced code block: skip the opening ```lang line
         if (inCode && !pos && /^(```|~~~)/.test(source.slice(a, a + 3))) a = source.indexOf('\n', a) + 1;
         node.data = { ...(node.data ?? {}), runs: alignText(node.value, source, a, b) };
       } else node.data = { ...(node.data ?? {}), runs: [] };
@@ -151,7 +151,7 @@ function runsOf(node: HNode): ValueRun[] {
   return node.data?.runs ?? [];
 }
 
-/** Remplace un nœud texte par des morceaux, certains enveloppés dans un élément. */
+/** Replaces a text node with pieces, some of them wrapped in an element. */
 function splitText(parent: HNode, index: number, pieces: { start: number; end: number; wrap: (child: HNode) => HNode }[]): number {
   const node = parent.children[index];
   const value: string = node.value;
@@ -169,7 +169,7 @@ function splitText(parent: HNode, index: number, pieces: { start: number; end: n
   return out.length;
 }
 
-// ---------------------------------------------------------------- titres, légendes
+// ---------------------------------------------------------------- headings, captions
 
 function headingIds(tree: HNode, ctx: Ctx) {
   const slugger = new GithubSlugger();
@@ -183,16 +183,18 @@ function headingIds(tree: HNode, ctx: Ctx) {
     if (depth === 1 && !ctx.title) ctx.title = text;
     ctx.headings.push({ depth, id, text });
     ctx.anchors.push(id);
-    // lien d'ancre sans texte : ne change pas le textContent du titre
+    // anchor link without text: the heading's textContent is unchanged
     node.children.push({
       type: 'element', tagName: 'a',
-      properties: { className: ['anchor'], href: `#${id}`, ariaLabel: `Lien vers « ${text} »`, dataGenerated: '' },
+      properties: { className: ['anchor'], href: `#${id}`, ariaLabel: `Link to section: ${text}`, dataGenerated: '' },
       children: [],
     });
   });
 }
 
 const CAPTION_RE = /^(Figure|Tableau|Exemple)\s+([A-Z0-9]+-\d+)\s*[.—-]/;
+/** French caption word → English id prefix */
+const CAPTION_KIND: Record<string, 'figure' | 'table' | 'example'> = { Figure: 'figure', Tableau: 'table', Exemple: 'example' };
 
 function captions(tree: HNode, ctx: Ctx) {
   visit(tree, 'element', (node: HNode) => {
@@ -201,15 +203,16 @@ function captions(tree: HNode, ctx: Ctx) {
     if (kids.length !== 1 || kids[0].tagName !== 'em') return;
     const m = CAPTION_RE.exec(hastToString(kids[0]));
     if (!m) return;
-    const id = `${m[1].toLowerCase()}-${m[2].toLowerCase()}`;
+    const kind = CAPTION_KIND[m[1]];
+    const id = `${kind}-${m[2].toLowerCase()}`;
     node.properties.id = id;
-    node.properties.className = ['caption', `caption-${m[1].toLowerCase()}`];
+    node.properties.className = ['caption', `caption-${kind}`];
     ctx.anchors.push(id);
     return SKIP;
   });
 }
 
-// ---------------------------------------------------------------- liens
+// ---------------------------------------------------------------- links
 
 function rewriteLinks(tree: HNode, ctx: Ctx) {
   const resolve = ctx.opts.resolveLink;
@@ -223,7 +226,7 @@ function rewriteLinks(tree: HNode, ctx: Ctx) {
   });
 }
 
-// ---------------------------------------------------------------- encadrés
+// ---------------------------------------------------------------- callouts
 
 function callouts(tree: HNode, ctx: Ctx) {
   const map = { ...DEFAULT_CALLOUTS, ...(ctx.opts.callouts ?? {}) };
@@ -263,7 +266,7 @@ function mermaid(tree: HNode) {
   });
 }
 
-// ---------------------------------------------------------------- page de glossaire
+// ---------------------------------------------------------------- glossary page
 
 function glossaryRowIds(tree: HNode, ctx: Ctx) {
   const entries = ctx.opts.glossary ?? [];
@@ -271,7 +274,7 @@ function glossaryRowIds(tree: HNode, ctx: Ctx) {
   let first = true;
   visit(tree, 'element', (node: HNode) => {
     if (node.tagName !== 'table') return;
-    if (!first) return SKIP; // seulement le tableau principal
+    if (!first) return SKIP; // main table only
     first = false;
     visit(node, 'element', (tr: HNode) => {
       if (tr.tagName !== 'tr') return;
@@ -284,7 +287,7 @@ function glossaryRowIds(tree: HNode, ctx: Ctx) {
   });
 }
 
-// ---------------------------------------------------------------- renvois textuels
+// ---------------------------------------------------------------- textual cross-references
 
 const XREF_RE = new RegExp(
   [
@@ -312,26 +315,26 @@ function crossrefs(tree: HNode, ctx: Ctx) {
       const at = m.index!;
       if (g.chap) {
         const headLen = g.chap.length - (g.more?.length ?? 0);
-        link(at, at + headLen, { type: 'chapitre', key: g.cn });
+        link(at, at + headLen, { type: 'chapter', key: g.cn });
         if (g.more) {
           for (const mm of g.more.matchAll(/\d+/g)) {
             const s = at + headLen + mm.index!;
-            link(s, s + mm[0].length, { type: 'chapitre', key: mm[0] });
+            link(s, s + mm[0].length, { type: 'chapter', key: mm[0] });
           }
         }
       } else if (g.num) {
-        link(at, at + g.num.length, { type: g.nk.toLowerCase() as CrossrefType, key: g.nkey });
+        link(at, at + g.num.length, { type: CAPTION_KIND[g.nk], key: g.nkey });
       } else if (g.part) {
-        link(at, at + g.part.length, { type: 'partie', key: String(romanToInt(g.pn)) });
+        link(at, at + g.part.length, { type: 'part', key: String(romanToInt(g.pn)) });
       } else if (g.annex) {
-        link(at, at + g.annex.length, { type: 'annexe', key: g.al.toLowerCase() });
+        link(at, at + g.annex.length, { type: 'appendix', key: g.al.toLowerCase() });
       }
     }
     return pieces.length ? splitText(parent, index, pieces) : 1;
   });
 }
 
-/** Parcourt les nœuds texte où l'on peut poser un lien ; le rappel renvoie le nombre de nœuds produits. */
+/** Walks the text nodes that may receive a link; the callback returns how many nodes it produced. */
 function eachLinkableText(tree: HNode, fn: (parent: HNode, index: number, node: HNode, ancestors: HNode[]) => number) {
   const walk = (node: HNode, ancestors: HNode[]) => {
     if (node.type === 'element') {
@@ -349,7 +352,7 @@ function eachLinkableText(tree: HNode, fn: (parent: HNode, index: number, node: 
   walk(tree, []);
 }
 
-// ---------------------------------------------------------------- glossaire
+// ---------------------------------------------------------------- glossary
 
 interface Matcher { entry: GlossaryEntry; target: string; re: RegExp }
 
@@ -390,7 +393,7 @@ function glossaryLinks(tree: HNode, ctx: Ctx) {
     return !scope.has(target);
   };
 
-  // définitions : <strong>terme</strong> (<em>anglais</em>) ou <em>terme</em> (<em>anglais</em>)
+  // definitions: <strong>term</strong> (<em>English</em>) or <em>term</em> (<em>English</em>)
   const isDefinition = (parent: HNode, node: HNode, ancestors: HNode[]): boolean => {
     if (!['strong', 'em'].includes(parent.tagName)) return false;
     const gp = ancestors[ancestors.length - 1];
@@ -401,7 +404,7 @@ function glossaryLinks(tree: HNode, ctx: Ctx) {
   };
 
   const walkRoot = (node: HNode) => {
-    // densité « section » : on remet à zéro à chaque h2
+    // "section" density: reset at every h2
     if (density === 'section') {
       for (const c of node.children) {
         if (c.tagName === 'h2') scope = new Set();
@@ -421,7 +424,7 @@ function glossaryLinks(tree: HNode, ctx: Ctx) {
     found.sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start);
     const taken: typeof found = [];
     for (const f of found) if (!taken.some((t) => f.start < t.end && t.start < f.end)) taken.push(f);
-    // définition : tout le nœud est le terme
+    // definition: the whole node is the term
     if (taken.length === 1 && taken[0].start === 0 && taken[0].end === v.length && isDefinition(parent, node, ancestors)) {
       const t = taken[0].m.target;
       const anchor = `def-${t}`;
@@ -454,9 +457,9 @@ function glossaryLinks(tree: HNode, ctx: Ctx) {
   walkRoot(tree);
 }
 
-// ---------------------------------------------------------------- blocs et source map
+// ---------------------------------------------------------------- blocks and source map
 
-/** Pose data-sid / data-src sur les blocs feuilles ; enveloppe le texte des items de liste. */
+/** Sets data-sid / data-src on leaf blocks; wraps list item text. */
 function blockify(tree: HNode, ctx: Ctx) {
   let n = 0;
   const range = (node: HNode): [number, number] | null => {
@@ -476,7 +479,7 @@ function blockify(tree: HNode, ctx: Ctx) {
     if (node.type !== 'element' && node.type !== 'root') return;
     if (node.type === 'element' && BLOCK_TAGS.has(node.tagName)) { mark(node); return; }
     if (node.type === 'element' && node.tagName === 'li') {
-      // regrouper les enfants inline consécutifs dans <span class="li-text">
+      // group consecutive inline children into <span class="li-text">
       const out: HNode[] = [];
       let group: HNode[] = [];
       const flush = () => {

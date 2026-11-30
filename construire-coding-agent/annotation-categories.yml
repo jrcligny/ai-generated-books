@@ -1,11 +1,12 @@
-# Catégories d'annotation de ce livre : socle annotations/categories.base.yml + ajustements.
-# Proposition initiale, à valider.
+# Annotation categories of this book: base list (annotations/categories.base.yml) + changes.
+# Rules: docs/annotations/SPEC.md §6.1. Initial proposal, to be validated.
 extends: base
 add:
   - id: listing
     label: Listing
+    label_fr: Listing
     color: "#0f766e"
     default_action: verify
-    description: Listing qui ne s'exécute pas, ne correspond pas au texte ou dépend d'une version non épinglée
+    description: Listing that does not run, does not match the text, or depends on an unpinned version
 remove: []
 override: {}

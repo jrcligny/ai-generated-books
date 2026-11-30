@@ -1,7 +1,8 @@
-# Glossaire du livre : source de vérité.
-# Le fichier 38-glossaire.md est généré depuis ce fichier : npm --prefix tools/reader run gen-glossary
-# Champs du renderer : forms (variantes), aliases (sigles, casse respectée), case_sensitive,
-# link (auto : 1re occurrence par chapitre ; first : 1re occurrence du livre ; never), see (renvoi).
+# Book glossary: source of truth. Entry content stays in the book language (French).
+# 38-glossaire.md is generated from this file: npm --prefix tools/reader run gen-glossary
+# Renderer fields: forms (variants), aliases (case-sensitive names), case_sensitive,
+# link (auto: first occurrence per chapter; first: first occurrence in the book; never), see (cross-reference).
+# Schema: tools/reader/SPEC.md, section "glossary.yml".
 schema: 1
 file: 38-glossaire.md
 preamble: |

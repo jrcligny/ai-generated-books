@@ -15,11 +15,11 @@ export function allPages() {
   return listBooks(ROOT).flatMap((e) => {
     const book = loadBook(ROOT, e);
     const glossary = loadGlossary(join(ROOT, book.dir));
-    return chaptersOf(book).filter((c) => c.status === 'redige').map((c) => ({ book, chapter: c, path: `${book.dir}/${c.file}`, glossary }));
+    return chaptersOf(book).filter((c) => c.status === 'written').map((c) => ({ book, chapter: c, path: `${book.dir}/${c.file}`, glossary }));
   });
 }
 
-/** textContent de chaque bloc data-sid, tel qu'un navigateur le verrait après analyse du HTML. */
+/** textContent of each data-sid block, as a browser would see it after parsing the HTML. */
 export function blockTexts(html: string): Map<string, { text: string; generatedText: string }> {
   const tree = unified().use(rehypeParse, { fragment: true }).parse(html);
   const out = new Map<string, { text: string; generatedText: string }>();

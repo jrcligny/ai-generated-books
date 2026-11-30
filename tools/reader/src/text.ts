@@ -1,31 +1,31 @@
-// Utilitaires texte partagés : normalisation, slugs, pluriels français.
+// Shared text utilities: normalisation, slugs, French plurals.
 import GithubSlugger, { slug as githubSlug } from 'github-slugger';
 
-/** Normalisation du texte de référence (SPEC annotations §5.2) : LF + NFC. */
+/** Reference-text normalisation (annotation SPEC §5.2): LF line endings + NFC. */
 export function normalizeSource(src: string): string {
   return src.replace(/\r\n?/g, '\n').normalize('NFC');
 }
 
-/** Slug compatible GitHub (sans déduplication). */
+/** GitHub-compatible slug (no de-duplication). */
 export function slug(text: string): string {
   return githubSlug(text);
 }
 
 export { GithubSlugger };
 
-/** Identifiant d'entrée de glossaire : slug GitHub sans les marques Markdown. */
+/** Glossary entry id: GitHub slug of the term without Markdown marks. */
 export function termId(term: string): string {
   return slug(stripMd(term)).replace(/-+/g, '-').replace(/^-|-$/g, '');
 }
 
-/** Retire l'emphase, le gras et la chasse fixe Markdown d'une cellule. */
+/** Strips Markdown emphasis, bold and inline code from a table cell. */
 export function stripMd(s: string): string {
   return s.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*]+)\*/g, '$1').replace(/`([^`]+)`/g, '$1').trim();
 }
 
 const FUNCTION_WORDS = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'à', 'au', 'aux', 'en', 'par', 'pour', 'et', 'ou', 'sur', 'sans', 'avec', 'un', 'une']);
 
-/** Pluriel régulier d'un mot français (s/x/z invariants, -eau/-eu → x, -al → aux en variante). */
+/** Regular plural of a French word (s/x/z unchanged, -eau/-eu → x, -al → aux as a variant). */
 export function pluralWord(w: string): string[] {
   if (/[sxz]$/i.test(w)) return [w];
   if (/(eau|eu)$/i.test(w)) return [w + 'x'];
@@ -34,11 +34,10 @@ export function pluralWord(w: string): string[] {
 }
 
 /**
- * Variantes de pluriel d'un terme multi-mots : chaque mot plein peut prendre
- * la marque du pluriel (« définition d'outil » → « définitions d'outils »).
- * Les mots composés à trait d'union prennent la marque sur la dernière partie.
- * Les variantes sont des candidats : init-glossary ne garde que celles
- * qui apparaissent dans le livre.
+ * Plural variants of a multi-word term: every content word may take the plural
+ * mark ("définition d'outil" → "définitions d'outils"). Hyphenated compounds take
+ * it on the last part. These are candidates only: init-glossary keeps the ones
+ * that actually occur in the book.
  */
 export function pluralCandidates(term: string): string[] {
   const tokens = term.split(/(\s+)/);
@@ -47,7 +46,7 @@ export function pluralCandidates(term: string): string[] {
     if (/^\s+$/.test(t) || !t) return;
     const bare = t.replace(/^[dlDL]['’]/, '');
     if (FUNCTION_WORDS.has(bare.toLowerCase())) return;
-    if (/^[A-Z0-9]{2,}$/.test(bare)) return; // sigle
+    if (/^[A-Z0-9]{2,}$/.test(bare)) return; // acronym
     if (!/\p{L}$/u.test(bare)) return;
     slots.push(i);
   });
@@ -69,12 +68,12 @@ export function pluralCandidates(term: string): string[] {
   return [...out];
 }
 
-/** Échappe une chaîne pour une expression régulière. */
+/** Escapes a string for use in a regular expression. */
 export function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** Motif tolérant : espaces/insécables équivalents, apostrophes droites/courbes. */
+/** Tolerant pattern: regular/no-break/narrow spaces are equivalent, straight/curly apostrophes too. */
 export function tolerantPattern(form: string): string {
   return form
     .split(/\s+/)
