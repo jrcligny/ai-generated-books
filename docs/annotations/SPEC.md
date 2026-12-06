@@ -2,7 +2,7 @@
 
 Status: draft, schema version `1.0`. The annotation service described here is not implemented yet. Only what `tools/reader` provides exists (branch `feat/reader`, PR #22): the renderer, the source map, the category loader and the static category checks. This document defines the architecture, the data model, the rules and the integrations that the service must follow.
 
-Architecture in one sentence: **a Postgres database owned by an annotation service is the source of truth; the service reads the books from GitHub, renders them with the same reader as the GitHub Pages site, receives GitHub webhooks on the default branch, and fills a triage queue; JSONL exists only as an export format.** Annotations are not stored in the book repository.
+Architecture in one sentence: **a Postgres database owned by an annotation service is the source of truth; the service runs on a single-node k3s on an OVH VPS with no inbound port, is exposed only through a Cloudflare Tunnel behind Cloudflare Access, polls the books repository for new default-branch commits, renders the books with the same reader as the GitHub Pages site, fills a triage queue for the human, and offers the same data to Grok through an MCP server; JSONL exists only as an export format.** Annotations are not stored in the book repository.
 
 Language: this specification, the JSON Schema and all technical documentation are in English. The books stay in French, so quoted text (`exact`, `prefix`, `suffix`) is French. Annotation comments (`body`, `acceptance_criteria`, `suggested_text`, thread replies) are editorial content and may be written in French.
 
@@ -16,23 +16,25 @@ Related files:
 
 The service itself will live in a separate repository; the placeholder name is `jrcligny/book-annotator` (to be confirmed, section 3.5).
 
+Marking: **proposal** means a recommendation the owner has been told about and has not formally decided. Everything else in the infrastructure sections is a decision.
+
 ## 1. Purpose
 
 The books in this repository are AI-generated. Human review produces remarks on style, clarity, depth and structure. This system records them so that:
 
 1. Each remark stays attached to the **passage** it targets, not to a line number, so that an edit elsewhere in the file neither moves nor invalidates it.
-2. Remarks are stored as **events in Postgres**, the source of truth, in an append-only table (section 4). They are not stored in the book repository. **JSONL is an export format** for the AI that improves the text and for archive snapshots (section 15).
+2. Remarks are stored as **events in Postgres**, the source of truth, in an append-only table (section 4). They are not stored in the book repository. **JSONL is an export format** for archive snapshots and for bulk hand-off (section 15).
 3. Each remark carries a **category** from the book's closed list of categories (section 6.1).
 4. A resolved remark records the **SHA of the commit on the default branch** that addresses it.
 5. Whenever a chapter changes on the default branch, the service re-anchors the remarks still open and fills the **triage queue** (section 10). It does not block merges.
-6. If the passage of an unresolved annotation has been rewritten, a **human** is asked whether to keep, modify or resolve the annotation (section 9.7). The service never decides on its own and never blocks a merge.
-7. Open remarks can be handed as-is to an AI that rewrites the text, then verified, without the AI editing outside the annotated passages (section 11).
+6. If the passage of an unresolved annotation has been rewritten, a **human** is asked whether to keep, modify or resolve the annotation (section 9.7). The service never decides triage on its own and never blocks a merge.
+7. Open remarks are handed to **Grok through an MCP server** (section 11.8), which can read them, record verdicts, comment, and — under strict, verified conditions — mark one resolved (section 11.9), without the AI editing outside the annotated passages (section 11).
 
 ### 1.1 Out of scope
 
-- The code of the service, the Helm chart and the Terraform of the annotation stack: this spec fixes their behavior and gives outlines and pseudo-code where useful (sections 13 and 16). They will live in `jrcligny/book-annotator` (placeholder, section 3.5).
+- The code of the service, the Helm chart, the Flux manifests and the Terraform of the annotation stack: this spec fixes their behavior and gives outlines and pseudo-code where useful (sections 13 and 16). They will live in `jrcligny/book-annotator` (placeholder, section 3.5).
 - The look and feel of the reading view (shadcn/ui, light and dark themes): see [`tools/reader/SPEC.md`](../../tools/reader/SPEC.md).
-- The specific secret-provisioning tool and the S3-compatible object-storage provider: the chart stays agnostic (sections 13.4 and 15.2).
+- Editing the books: the service never writes to the repository (decision D7).
 
 ## 2. Glossary
 
@@ -44,13 +46,18 @@ The books in this repository are AI-generated. Human review produces remarks on 
 | Events table | Append-only Postgres table holding every event: the source of truth |
 | Projection | Current state of an annotation, computed by applying its events. Stored in the `annotations` table, rebuildable from the events |
 | Export | A JSONL file produced from the events table (section 15). Never read back as truth, except by `annot import` into an empty database |
-| Service | The annotation service: API, webhook receiver, workers and reading view (section 3) |
+| Service | The annotation service: web UI, API, MCP server, workers (section 3) |
 | Default branch | The branch annotations anchor to (`main`) |
 | Mirror | Bare git clone of the repository kept by the service, to read text at any SHA |
 | Hunk | The authoritative passage anchor: the exact segment plus the context before and after it (`exact`, `prefix`, `suffix`), resolved from content like a diff hunk (section 5.1) |
 | Anchor | What ties an annotation to its text: the hunk, an optional position hint, a heading path, `base_sha` |
 | `base_sha` | Default-branch commit at which the anchor was last placed or re-anchored |
-| Batch | Set of annotations sent together to the AI for one rewrite |
+| Batch | Set of annotations sent together to the AI for one rewrite, registered by `start_batch` or `POST /api/v1/batches` (section 11.1) |
+| Access | Cloudflare Access: the only authentication in front of the service. It forwards a signed JWT that the service validates (section 14) |
+| Tunnel | Cloudflare Tunnel: the outbound connection through which the service is published; no port is open on the VPS (section 13.3) |
+| MCP | Model Context Protocol. The service exposes an MCP server over Streamable HTTP as the AI channel (section 11.8) |
+| Principal | The validated identity of a request: a human (email) or a machine (service token), mapped to an `actor` (section 14.3) |
+| `on_behalf_of` | The human accountable for an action performed by an AI (section 14.3) |
 | Zone | The Markdown extent used to detect a rewrite: for a passage, the enclosing block or blocks; for a section, chapter or book, the identity of that target (heading path, file, book), not its body (section 9.7) |
 | Triage | Human choice, on an unresolved annotation whose passage changed, to keep, modify or resolve it (section 9.7) |
 | Resolved category list | Categories available in one book: the base list modified by the book's file (section 6.1) |
@@ -64,41 +71,49 @@ The books in this repository are AI-generated. Human review produces remarks on 
 | D1 | Postgres is the source of truth. | One append-only `events` table; all state is derived from it (section 4). |
 | D2 | JSONL is an export format only. | `annot export`, nightly snapshots, and `example.jsonl` as a sample (section 15). |
 | D3 | Annotations do not live in the book repository. | No `<book>/.annotations/`, no `merge=union`, no append-only CI step, no annotation commits, no journal renames. |
-| D4 | The service runs on the owner's k3s cluster, on a single **OVHcloud VPS**, reachable from the internet. | GitHub webhooks can reach it. Hardened ingress, VPS firewall and authentication (sections 13 and 14). |
-| D5 | One renderer. | The reading view of the service is the reader of `tools/reader` in app mode, the same `render()` as the GitHub Pages site (reader SPEC §12). |
-| D6 | The service only reads the repository. | GitHub App without write permissions on contents (section 10.1). Pull requests of the AI are opened by another identity (section 11.4). |
-| D7 | The default branch is the only baseline. | Annotations anchor to default-branch commits. Pull request checks are a future option (section 10.6). |
-| D8 | Humans decide. | Unchanged: triage, resolution and reopening are human only. |
-| D9 | The service never blocks a merge. | A push to the default branch re-anchors open annotations and fills the triage queue (section 10). |
-| D10 | The service lives in its own repository. | Placeholder `jrcligny/book-annotator` (to be confirmed). It consumes the reader as a versioned npm package, not a submodule (section 3.5). |
-| D11 | Anchors are content-based hunks. | `exact` + `prefix` + `suffix` are authoritative; a stored position is an optional hint (section 5.1). |
+| D4 | Hosting: **single-node k3s on an OVH VPS** (VPS-1 or VPS-2). | No Kubernetes ingress controller, no certificate manager, no public port (sections 13.1 and 13.3). |
+| D5 | **Exposure only through a Cloudflare Tunnel; no open port on the VPS.** | `cloudflared` runs in the cluster and connects outbound. The firewall is deny-all inbound (section 13.3). |
+| D6 | **Cloudflare Access is mandatory in front of everything** and is the only human authentication. | The service validates the Access JWT on every request and never trusts a plain header (section 14). There is no GitHub OAuth and no login page of its own. |
+| D7 | The service only reads the repository, and it **polls** for new commits. | A read-only deploy key and outbound polling (section 10). No webhook, no GitHub App, no inbound path from GitHub. |
+| D8 | The default branch is the only baseline. | Annotations anchor to default-branch commits. Pull request checks are a future option (section 10.8). |
+| D9 | Humans decide triage. | Triage is human only. Resolution may also be done by the AI under verified conditions (section 11.9). |
+| D10 | The service never blocks a merge. | A new default-branch commit re-anchors open annotations and fills the triage queue (section 10). |
+| D11 | One renderer. | The reading view of the service is the reader of `tools/reader` in app mode, the same `render()` as the GitHub Pages site (reader SPEC §12). |
+| D12 | **An MCP server is the AI channel.** | Grok reads annotations, records verdicts and may mark one resolved through MCP over Streamable HTTP, authenticated by Access (section 11.8). |
+| D13 | Anchors are content-based hunks. | `exact` + `prefix` + `suffix` are authoritative; a stored position is an optional hint (section 5.1). |
+| D14 | **GitOps with Flux from one repository.** | The service repository holds the app, the Helm chart and the Flux manifests; images are built by GitHub Actions to GHCR; secrets are SOPS + age (sections 3.5 and 13.2). |
+| D15 | Development from an iPad: Safari and GitHub Codespaces. | A devcontainer and a Postgres container; no local cluster (section 13.9). |
 
-Why not keep JSONL in the repository (the previous design): the journals needed `merge=union` plus conflict rules between branches, a CI that re-anchored and pushed commits, a squash-merge workaround with a post-merge job, comments public with the repository, and no way to query. A database removes those problems; what it costs is an exposed service to operate, which the owner already does with Kubernetes, Helm and Terraform.
+Why not keep JSONL in the repository (the previous design): the journals needed `merge=union` plus conflict rules between branches, a CI that re-anchored and pushed commits, a squash-merge workaround with a post-merge job, comments public with the repository, and no way to query. A database removes those problems.
 
 ### 3.2 Components
 
 ```text
-                        GitHub  (repo, GitHub App, OAuth for humans)
-                          │  ▲
-       webhooks (HMAC)    │  │  git fetch, collaborator lookups
-                          ▼  │  (installation token, short-lived)
- Internet ──▶ Traefik ingress (TLS, cert-manager) ──▶ annot-app  (Deployment)
-                                                        │  API, webhook receiver, reading view (reader, app mode)
-                                                        ▼
-                                                     Postgres (CloudNativePG) ◀── annot-worker (Deployment)
-                                                        │                          jobs: advance, reconcile
-                                                        ▼                          git mirror (emptyDir)
-                                     WAL + base backups, JSONL snapshots ──▶ object storage
+ iPad (Safari, Codespaces)                      Grok (remote MCP client)
+        │                                              │  CF-Access-Client-Id / -Secret
+        ▼                                              ▼
+   Cloudflare edge:  Cloudflare Access (login, or service token)  ──▶  Cloudflare Tunnel
+                                                                           │ (outbound from the VPS)
+ ┌──────────────── OVH VPS, k3s single node, deny-all inbound ─────────────┼───────────┐
+ │  cloudflared (Deployment) ──▶ annot-app  (web UI, JSON API, /mcp)        │           │
+ │                                   │                                      │           │
+ │            annot-worker ◀── Postgres (CloudNativePG, 1 instance) ────────┘           │
+ │            (poll, advance)        │                                                  │
+ │                 │                 └── WAL + base backups ──▶ OVH Object Storage (S3) │
+ │       git fetch (deploy key) ──▶ github.com        Flux ◀── git poll ── GitHub repo  │
+ └───────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 | Component | Role |
 |---|---|
-| `annot-app` | HTTP: reading view and triage UI (reader in app mode), JSON API, webhook endpoint, OAuth callback, export endpoint. Stateless. |
-| `annot-worker` | Consumes the Postgres job queue: advance the default branch, reconcile. May run in the same image as `annot-app` with another entrypoint. |
-| Postgres | Events, projections, webhook log, jobs, sessions, tokens. |
+| Cloudflare Access | Authenticates every request before it reaches the cluster: a human through the identity provider, or a machine through a service token (section 14). |
+| `cloudflared` | Deployment in the cluster. Outbound tunnel to Cloudflare; routes the app hostnames to the `annot-app` Service (section 13.3). |
+| `annot-app` | HTTP: reading view and triage UI (reader in app mode), JSON API, the MCP endpoint, export endpoint. Validates the Access JWT. Stateless. |
+| `annot-worker` | Consumes the Postgres job queue: poll the repository, advance the default branch, reconcile. May run in the same image as `annot-app` with another entrypoint. |
+| Postgres | Events, projections, jobs, batches, poll state. |
 | Mirror | Bare clone (`git clone --mirror`) used to read Markdown and configuration at a given SHA (section 5.5). A cache, rebuildable. |
-| CronJobs | Reconciliation, JSONL snapshot, materialized view refresh (section 13.1). |
-| GitHub App | Identity of the service towards GitHub (section 10.1). |
+| CronJobs | JSONL snapshot, materialized view refresh (section 13.1). |
+| Flux | Reconciles the cluster from the service repository (section 13.2). |
 
 Technology constraints: TypeScript on Node ≥ 22.18, so the service can use the published reader package (`render`, `normalizeSource`, source map functions, loaders; reader SPEC §14); Postgres ≥ 16; the job queue is Postgres (`FOR UPDATE SKIP LOCKED`), no Redis or broker.
 
@@ -106,51 +121,72 @@ Technology constraints: TypeScript on Node ≥ 22.18, so the service can use the
 
 | Data | Lives in | Why |
 |---|---|---|
-| Chapters, `book.yml`, `glossary.yml`, `STYLE.md`, `books.yml` | Git repository | They are the books |
-| `annotations/categories.base.yml`, `<book>/annotation-categories.yml` | Git repository, next to each book | Book configuration: reviewed in pull requests, versioned with the text (section 6.1) |
+| Chapters, `book.yml`, `glossary.yml`, `STYLE.md`, `books.yml` | Books repository | They are the books |
+| `annotations/categories.base.yml`, `<book>/annotation-categories.yml` | Books repository, next to each book | Book configuration: reviewed in pull requests, versioned with the text (section 6.1) |
 | Events and projections of annotations | Postgres | Source of truth |
-| Webhook log, jobs, sessions, API tokens | Postgres | Operational state |
+| Jobs, batches, poll state | Postgres | Operational state |
 | Text at a given SHA | Mirror (cache) | Derived from git |
-| Re-anchoring thresholds, check name, limits | Helm values (ConfigMap) | Service configuration (section 9.2) |
-| Backups and JSONL snapshots | Object storage | Section 15 |
-| Secrets | Kubernetes Secrets | Section 13.4 |
+| Re-anchoring thresholds, poll interval, principal allowlist, limits | Helm values (ConfigMap), in the service repository | Service configuration (sections 9.2, 10.4, 14.3) |
+| Manifests, chart, Flux configuration | Service repository | GitOps (section 13.2) |
+| Secrets | SOPS-encrypted in the service repository, decrypted by Flux into Kubernetes Secrets | Section 13.4 |
+| Backups and JSONL snapshots | OVH Object Storage (recommended), S3 API | Section 15 |
 
 ### 3.4 API surface
 
-All JSON endpoints are under `/api/v1`. Clients send the type-specific fields of an event; **the service sets** `schema_version`, `event_id`, `ts`, `actor` (from the authenticated principal, section 14.2) and, for service events, `base_sha`. The completed event is validated against the JSON Schema before it is stored.
+All JSON endpoints are under `/api/v1`. Every route requires a valid Access JWT (section 14.2). Clients send the type-specific fields of an event; **the service sets** `schema_version`, `event_id`, `ts`, `actor` and `on_behalf_of` (from the authenticated principal, section 14.3) and, for service events, `base_sha`. The completed event is validated against the JSON Schema before it is stored.
 
 | Method and path | Purpose |
 |---|---|
 | `GET /<book>/<piece>/?ref=<sha>` | Reading view with highlights and capture (reader SPEC §12). `ref` defaults to the processed default-branch SHA |
 | `GET /<book>/<piece>/page.json?ref=…`, `GET /<book>/categories.json?ref=…` | Reader endpoints (reader SPEC §2.4), served dynamically at `ref` |
 | `GET /triage` | Triage queue of the default branch (section 9.7) |
+| `GET /api/v1/whoami` | The validated identity: principal, mapped `actor`, role (section 14.3) |
 | `GET /api/v1/annotations?book&chapter&status&category&triage&anchor_state` | Projection, filtered |
 | `POST /api/v1/annotations` | `created` |
 | `POST /api/v1/annotations/{id}/events` | `commented`, `status_changed`, `resolved`, `reopened`, `triaged`, and `reanchored` with `method: manual` |
 | `GET /api/v1/annotations/{id}` | Projection and events of one annotation |
-| `POST /api/v1/batches`, `POST /api/v1/batches/{id}/results` | Build a batch, ingest AI results (section 11) |
+| `POST /api/v1/batches` | Build or register a batch (section 11.1) |
 | `GET /api/v1/export.jsonl?…` | Export (section 15.1) |
 | `POST /api/v1/reconcile` | Run `advance_default` if the tip has moved (section 10.4) |
-| `POST /webhooks/github` | GitHub webhooks (section 10.1) |
-| `GET /auth/login`, `GET /auth/callback`, `POST /auth/logout` | Human sign-in (section 14.1) |
-| `GET /healthz`, `GET /readyz`, `GET /metrics` | Operations (section 13.7) |
+| `POST /mcp` (and `GET /mcp`) | MCP server, Streamable HTTP (section 11.8) |
+| `GET /healthz`, `GET /readyz`, `GET /metrics` | Operations (section 13.7). Reachable from inside the cluster only; not published through the Tunnel |
 
-### 3.5 Repositories and the reader package
+### 3.5 Repositories, GitOps and the reader package
 
-The annotation service, its Helm chart and the Terraform of the annotation stack live in a **separate repository**. The placeholder name is `jrcligny/book-annotator` (**to be confirmed** when the repository is created). This repository (`ai-generated-books`) stays the books, the category files, the reader and the GitHub Pages site. There is no `tools/annot/` here, and no separate infrastructure repository.
+The annotation service, its Helm chart, the Flux manifests and the Terraform of the annotation stack live in **one separate repository**. The placeholder name is `jrcligny/book-annotator` (**to be confirmed** when the repository is created). The books repository (`ai-generated-books`) stays the books, the category files, the reader and the GitHub Pages site. There is no `tools/annot/` there.
+
+**One repository or two (decision: one).** The owner wants "everything driven from one GitHub repo". A split into an app repository and a GitOps repository is the usual pattern when several teams or several clusters are involved; here there is one developer, one cluster and one service, so the split would only add a second repository to keep in step and a cross-repo token for image bumps. The trade-off accepted: an application commit and a deployment commit share one history, and a deployment-only change (a values edit) re-runs no image build because the workflow is path-filtered.
+
+```text
+book-annotator/                      # placeholder
+  apps/annot/                        # service source: app, worker, CLI
+  charts/annot/                      # Helm chart
+  deploy/
+    clusters/vps/                    # Flux entrypoint for the single cluster
+      flux-system/                   # created by `flux bootstrap`
+      infrastructure.yaml            # Kustomization: operators and cloudflared
+      apps.yaml                      # Kustomization: the annot HelmRelease
+    infrastructure/                  # CloudNativePG operator + barman plugin, cloudflared, namespaces
+    apps/annot/                      # HelmRelease, values, SOPS-encrypted Secrets, Cluster, ObjectStore
+  infra/terraform/                   # Cloudflare (tunnel, Access apps, policies, DNS), OVH object storage
+  .devcontainer/                     # Codespaces (section 13.9)
+  docs/annotations/                  # SPEC, schema, example (moved here later, see below)
+  .github/workflows/                 # build image to GHCR, release, validate manifests
+```
 
 | What | Where |
 |---|---|
 | Books, `book.yml`, category files, GitHub Pages site | `jrcligny/ai-generated-books` |
 | Shared reader library (`tools/reader`) | `jrcligny/ai-generated-books`, **published as a versioned npm package** (below) |
 | This specification, `annotation-event.schema.json`, `example.jsonl` | This repository, `docs/annotations/`, **until** `book-annotator` exists; then they **move** there (below) |
-| Service code (`annot-app`, `annot-worker`, `annot` CLI), Helm chart, SQL migrations | `jrcligny/book-annotator` |
-| Terraform of the annotation stack | `jrcligny/book-annotator` (section 13.8). A ruleset requiring a check run is a future option (section 10.6) |
-| The k3s cluster itself | Stays where it already is. This work does not take ownership of existing cluster Terraform |
+| Service code (`annot-app`, `annot-worker`, `annot` CLI), Helm chart, SQL migrations, Flux manifests, Terraform | `jrcligny/book-annotator` |
+| The k3s cluster and the OVH VPS | Provisioned once by hand or by the Terraform of `book-annotator`; nothing else in the cluster is assumed |
 
-**How the service consumes the reader.** It does not vendor `tools/reader` as a git submodule (a moving branch, no useful version, painful CI). It depends on a **versioned npm package** published from this repository, recommended via **GitHub Packages**, from a release workflow in `ai-generated-books` (a tag such as `reader-v1.2.3`). The contract of that package — semver, the `render()` API, the source map format, and which loaders are exported — is defined in the reader SPEC §14. The service pins a version in its lockfile. A breaking change of the reader is a new major of the package, adopted deliberately by the service.
+**Build and deploy.** GitHub Actions builds the image and pushes it to **GHCR**, tagged with the commit SHA (and a semver tag on release). Flux (`HelmRelease`, `Kustomization`) deploys what the repository says. The image tag in the HelmRelease values is changed by the release workflow in the same repository (a commit by the workflow). **Flux image automation** (`ImageRepository`, `ImagePolicy`, `ImageUpdateAutomation`) is an option, not the default: it needs a Flux deploy key with *write* access, which is one more credential with push rights living in the cluster. Flux itself pulls with a read-only deploy key (the default of `flux bootstrap github`), on a polling `interval`; there is no Flux webhook receiver, because nothing is exposed (section 13.3).
 
-**Event schema and this specification.** They stay in `docs/annotations/` of this repository for now, because `book-annotator` does not exist yet and the rules are still being written here. When that repository is created, the SPEC, `annotation-event.schema.json` and `example.jsonl` **move** there, and this tree is replaced by a short pointer. The service is the only writer and validator of events, so the schema must version with the code that stores the payload; keeping it here permanently would force every schema change to land in two repositories, or to be vendored and drift. Category files and the reader stay in this repository: they are book configuration and the shared renderer, reviewed with the text.
+**How the service consumes the reader.** It does not vendor `tools/reader` as a git submodule (a moving branch, no useful version, painful CI). It depends on a **versioned npm package** published from the books repository to GitHub Packages, from a release workflow there (a tag such as `reader-v1.2.3`). The contract of that package — semver, the `render()` API, the source map format, and which loaders are exported — is defined in the reader SPEC §14. The service pins a version in its lockfile; the build workflow authenticates to GitHub Packages with the workflow's token. A breaking change of the reader is a new major of the package, adopted deliberately by the service.
+
+**Event schema and this specification.** They stay in `docs/annotations/` of the books repository for now, because `book-annotator` does not exist yet and the rules are still being written here. When that repository is created, the SPEC, `annotation-event.schema.json` and `example.jsonl` **move** there, and this tree is replaced by a short pointer. The service is the only writer and validator of events, so the schema must version with the code that stores the payload. Category files and the reader stay in the books repository: they are book configuration and the shared renderer, reviewed with the text.
 
 ## 4. Data model
 
@@ -158,14 +194,14 @@ The annotation service, its Helm chart and the Terraform of the annotation stack
 
 | Table | Content | Mutability |
 |---|---|---|
-| `repos` | Repository id, owner, name, default branch, installation id | Config |
+| `repos` | Repository id, owner, name, default branch | Config |
 | `events` | Every event (section 4.2) | **Append-only** |
 | `annotations` | Projection: one row per annotation (section 4.4) | Maintained by the write path only |
-| `repo_state` | `processed_sha`: last default-branch commit the service re-anchored to | Updated under lock |
-| `webhook_deliveries` | Every received `X-GitHub-Delivery`, its state and attempts (section 4.7) | Updated |
+| `repo_state` | `processed_sha`: last default-branch commit the service re-anchored to; poll state (`last_polled_at`, `last_seen_tip`, and the stored `ETag` when the REST fallback of section 10.3 is used) | Updated under lock |
 | `jobs` | Work queue (section 3.2) | Updated |
-| `batches` | AI batches: id, annotations, state, PR (section 11) | Updated |
-| `users`, `sessions`, `api_tokens` | Humans, sessions, hashed machine tokens (section 14) | Updated |
+| `batches` | AI batches: id, annotations, state, principal, PR (section 11) | Updated |
+
+There is no `users`, `sessions` or `api_tokens` table: authentication is Cloudflare Access, and the mapping from an Access identity to an actor is configuration (section 14.3). If the optional webhook path of section 10.7 is enabled, a `webhook_deliveries` table (delivery id, state, attempts) is added with it.
 
 ### 4.2 The events table
 
@@ -182,9 +218,10 @@ CREATE TABLE events (
   type           text GENERATED ALWAYS AS (payload->>'type') STORED,
   actor_kind     text GENERATED ALWAYS AS (payload->'actor'->>'kind') STORED,
   actor_id       text GENERATED ALWAYS AS (payload->'actor'->>'id') STORED,
-  -- columns outside the contract
-  actor_user_id  bigint REFERENCES users(id),  -- GitHub numeric id, for human actors
-  delivery_id    text,                         -- X-GitHub-Delivery that caused the event, if any
+  on_behalf_of   text GENERATED ALWAYS AS (payload->'on_behalf_of'->>'id') STORED,
+  -- columns outside the contract (never exported)
+  principal      text,                         -- validated Access identity that made the request:
+                                               -- the user's email, or 'service-token:<client id>'; NULL for service events
   dedupe_key     text UNIQUE,                  -- idempotency key of events written by the service
   recorded_at    timestamptz NOT NULL DEFAULT now(),
   CHECK (payload->>'event_id' = event_id),
@@ -207,9 +244,9 @@ REVOKE UPDATE, DELETE, TRUNCATE ON events FROM annot_app;
 Rules:
 
 1. **Append-only.** An error is fixed by appending an event, never by editing a row. This is enforced three ways: privileges of the application role, triggers, and the absence of any code path that updates `events`. The only deletion is a documented administrative redaction, which needs the table owner role, not the application role (section 17).
-2. **The payload is the contract.** Every payload validates against [`annotation-event.schema.json`](annotation-event.schema.json) before insertion. `seq` and `recorded_at` are database columns and are added to the event only in exports.
+2. **The payload is the contract.** Every payload validates against [`annotation-event.schema.json`](annotation-event.schema.json) before insertion. `seq` and `recorded_at` are database columns and are added to the event only in exports. `principal` is an audit column: it holds an email address, so it is **not** exported and not exposed through MCP.
 3. **No `pending` value.** Every `resolved_in_sha` in `events` is a real default-branch commit SHA (section 8.2). The schema does not accept the literal `pending`.
-4. **Humans never write rows.** All writes go through the function of section 4.5.
+4. **Nobody writes rows directly.** Neither a human, the UI, an MCP client nor a worker: all writes go through the function of section 4.5.
 
 ### 4.3 Common envelope and event types
 
@@ -221,6 +258,7 @@ Rules:
 | `type` | enum | `created`, `commented`, `reanchored`, `status_changed`, `resolved`, `reopened`, `triaged` |
 | `ts` | date-time | RFC 3339 in UTC (`Z`). When the decision or observation happened. Informational. |
 | `actor` | object | `{kind: human\|ai\|service, id, model?}`. `model` is required when `kind = ai`. |
+| `on_behalf_of` | object | `{kind: human, id}`. **Required when `actor.kind = ai`, forbidden otherwise** (section 14.3): the person accountable for an action performed by an AI. |
 | `seq`, `recorded_at` | integer, date-time | Export only: position in the table and insertion time. They usually match `ts`; `recorded_at` can lag if a write is retried. |
 
 | Type | Written by | Specific fields |
@@ -229,15 +267,15 @@ Rules:
 | `commented` | Human or AI | `body`, and optionally `reply_to` (event_id), `verdict`, `batch_id`, `commit_sha` (informational: a branch commit may disappear on squash merge) |
 | `reanchored` | **Service**, or human (`method: manual`) | `base_sha`, `anchor_state` (`exact`, `drifted`, `orphaned`), `method`, `score`, `target` (except `orphaned`), `previous_base_sha`, `needs_triage`, `surrounding`, `triage_skip`, `target_index` (cross_chapter) |
 | `status_changed` | Service (batch start), AI or human | `from`, `to` (`open`, `in_progress`), `reason`, `batch_id` |
-| `resolved` | **Human** | `resolution_type`, `resolved_in_sha` (a default-branch SHA), `pr` (optional pointer), `duplicate_of`, `note` |
+| `resolved` | **Human**, or an **AI** under the conditions of section 11.9 (`fixed` only, with `on_behalf_of`) | `resolution_type`, `resolved_in_sha` (a default-branch SHA), `pr` (optional pointer), `duplicate_of`, `note` |
 | `reopened` | **Human** | `reason` |
 | `triaged` | **Human** | `decision` (`keep`, `modify`, `resolve`); for `keep` and `modify`, `base_sha` and (for `keep`, always) `target`; for `modify`, any of `body`, `category`, `action`, `severity`, `acceptance_criteria`, `suggested_text`, `style_rule`, `tags`; for `resolve`, the same fields as `resolved` |
 
-`resolution_recorded` does not exist: the SHA is written once, when the human resolves on the default branch (section 8.2).
+`resolution_recorded` does not exist: the SHA is written once, when the resolution happens on the default branch (section 8.2).
 
-A `triaged` event with `decision: modify` may change `category`, `action`, `severity` or `body` of an annotation that needs triage (section 9.7). There is still no general recategorize event outside triage (section 17, question 4).
+A `triaged` event with `decision: modify` may change `category`, `action`, `severity` or `body` of an annotation that needs triage (section 9.7). There is still no general recategorize event outside triage (section 17, question 15).
 
-The schema enforces who may write what: `triaged`, `resolved` and `reopened` need `actor.kind = human`; `reanchored` needs `service` or `human`.
+The schema enforces who may write what: `triaged` and `reopened` need `actor.kind = human`; `resolved` needs `human` or `ai`, and an `ai` resolution must be `fixed`; `reanchored` needs `service` or `human`; `on_behalf_of` is required exactly when the actor is an `ai`. Whether an AI resolution is *justified* (scope, registered batch, SHA on the first-parent history, diff touching the zone) is checked by the service, not by the schema (section 11.9).
 
 ### 4.4 Projections
 
@@ -265,7 +303,8 @@ append_event(event, principal, dedupe_key?, expected_seq?):
   BEGIN
     if dedupe_key and a row with that key exists: return it            -- idempotent replay
     validate event against the JSON Schema
-    authorize(principal, event.type)                                    -- section 14.4
+    authorize(principal, event.type)                                    -- section 14.5; for an ai actor, on_behalf_of is set from the principal (14.3)
+    if ai actor and event.type == resolved: verify per section 11.9
     if event.type != created:
       row ← SELECT * FROM annotations WHERE annotation_id = … FOR UPDATE
       if expected_seq and row.last_seq != expected_seq: ROLLBACK, 409   -- optimistic check from the UI
@@ -291,9 +330,9 @@ A service event that has become invalid between its computation and its insertio
 
 Three layers, from outside in:
 
-1. **Webhook deliveries.** `webhook_deliveries.delivery_id` is the `X-GitHub-Delivery` GUID. A **redelivery reuses the same GUID**, so a bare uniqueness rule would swallow a legitimate redelivery after a failure. The rule is on state: `INSERT … ON CONFLICT (delivery_id) DO UPDATE SET attempts = attempts + 1 WHERE state <> 'done' RETURNING …`. If the row is `done`, the handler answers `200` and does nothing. Otherwise it (re)enqueues the job.
+1. **Polling.** The poll of section 10.3 reads the tip of the default branch and compares it with `repo_state.processed_sha`. Many polls with the same tip, or a manual `POST /api/v1/reconcile` at the same time, collapse into one `advance_default` (layer 2). If the optional webhook path of section 10.7 is enabled, `webhook_deliveries` adds a state-based rule on `X-GitHub-Delivery` (a redelivery reuses the GUID, so uniqueness alone would swallow a legitimate redelivery).
 2. **Jobs.** Each job has a deterministic key (`advance_default:<repo>`). A second insert with a key already queued or running is a no-op.
-3. **Events written by the service** carry a `dedupe_key` (unique): `reanchor:<annotation_id>:<base_sha>:<target_index?>`, `batch:<batch_id>:<annotation_id>:start`. Re-running a job never duplicates an event.
+3. **Events written by the service or by an MCP call** carry a `dedupe_key` (unique): `reanchor:<annotation_id>:<base_sha>:<target_index?>`, `batch:<batch_id>:<annotation_id>:start`, and for MCP writes the client's `request_id` when it sends one (`mcp:<principal>:<request_id>`). Re-running a job, or retrying a tool call after a timeout, never duplicates an event.
 
 Default-branch work for a repository (`advance_default`) additionally runs under `pg_advisory_xact_lock(repo_id)`, so two workers never advance the same repository at the same time.
 
@@ -382,7 +421,7 @@ A depth remark must not be forced onto an arbitrary passage: choose the narrowes
 
 The service never trusts a client for text. It reads Markdown from git and renders it with the shared reader.
 
-- **Mirror.** A bare clone (`git clone --mirror`) on `emptyDir`, refreshed by `git fetch` on `push` webhooks with an installation token or a deploy key (read-only, section 10.1). A mirror, not the contents API, because the algorithms need `git diff -M50%` (renames, section 9.6), ancestor checks and many files per SHA, without API rate limits. For one file at one SHA, when the webhook has not been processed yet, the contents API is an acceptable fallback.
+- **Mirror.** A bare clone (`git clone --mirror`) on `emptyDir`, refreshed by `git fetch` in the polling job (section 10.3) with the read-only deploy key (section 10.1). A mirror, not the contents API, because the algorithms need `git diff -M50%` (renames, section 9.6), ancestor checks and many files per SHA, without API rate limits.
 - **Immutable reads.** Every read is `(repo, sha, path)` and is therefore cacheable by blob SHA. Rendering is cached by `(blob SHA, reader version)`.
 - **History is kept.** The mirror never prunes (`gc.pruneExpire=never`), so the text at any `base_sha` stays readable even after a force-push. If an object is missing, the pod runs `git fetch origin <sha>`; if GitHub no longer has it, the annotation keeps its last known anchor and the event is reported as unreadable.
 - **Rendering.** `page.json` and the article HTML come from `render(normalizeSource(text), options)` of the published reader package (reader SPEC §14), at `ref`. `ref` is a default-branch commit SHA; the default is the processed tip. The loaders of the reader package currently read a directory: the service exports the tree at `ref` to a cache directory with `git archive <sha> | tar -x` and calls them unchanged (section 16.3 and reader SPEC §14 list the cleaner alternative).
@@ -511,7 +550,7 @@ The category says **what is wrong**. The action says **what is expected**. They 
 
 ### 6.5 Provenance
 
-Every event carries its `actor`. An annotation may be created by an AI reviewer (`kind: ai`, `model` set): it follows the same lifecycle, but only a human resolves it. The thread mixes humans and AI; `reply_to` answers a specific comment.
+Every event carries its `actor`. An annotation may be created by an AI reviewer (`kind: ai`, `model` set): it follows the same lifecycle. An AI may resolve only under the conditions of section 11.9, and every event written by an AI carries `on_behalf_of`. The thread mixes humans and AI; `reply_to` answers a specific comment.
 
 ## 7. Lifecycle and projection
 
@@ -546,7 +585,7 @@ Triage dimension:
 
 These transitions are **checked when the event is written** (section 4.5): an invalid event is refused (`409` or `422`), not stored and ignored later.
 
-- `resolved`, `reopened` and `triaged` are only accepted from a `human` actor. An AI comments and proposes; it does not close and it does not triage. The schema enforces it.
+- `reopened` and `triaged` are only accepted from a `human` actor. `resolved` is accepted from a `human`, or from an `ai` actor under the conditions of section 11.9 (passage scope, `fixed`, `on_behalf_of` present, verified SHA). The schema enforces the actor kind and the `fixed` type; the service enforces the rest. An AI otherwise comments and proposes; it never triages.
 - `reopened` is only accepted on a `resolved` annotation, and sets `triage` to `none`.
 - `status_changed` is only accepted if `from` equals the current status. It is rejected while `triage` is `needed` (the human must triage first).
 - A service `reanchored` on a `resolved` annotation is skipped (section 4.5): resolved annotations are not re-anchored.
@@ -574,7 +613,7 @@ apply(state, e):
   state.last_seq ← e.seq
 ```
 
-`resolved_by` is not a stored field: it is the `actor` of the `resolved` event, or of the `triaged` event with `decision: resolve`.
+`resolved_by` is not a stored field: it is the `actor` of the `resolved` event (with its `on_behalf_of` when the actor is an AI), or of the `triaged` event with `decision: resolve`.
 
 ### 7.4 Concurrency
 
@@ -593,14 +632,16 @@ We want a resolution to record the commit that fixes the text. A commit's SHA is
 
 ### 8.2 Chosen approach: resolve on the default branch, with a real SHA
 
-There is no placeholder and no post-merge rewrite of events. A human resolves **after** the rewrite is on the default branch, and `resolved_in_sha` is always a real default-branch commit.
+There is no placeholder and no post-merge rewrite of events. A human (or, under section 11.9, an AI) resolves **after** the rewrite is on the default branch, and `resolved_in_sha` is always a real default-branch commit.
 
 1. The fix is made on a branch and merged (or committed) to the default branch. For an AI batch, the batch commit — and, when the pull request is squash-merged, the **squash commit message** — carries the trailers `Annotation-Batch` and `Annotation-Ids` (section 11.4). Those trailers must be copied into the squash message, or they are lost.
-2. The `push` webhook (or the reconciliation poll, section 10.4) runs `advance_default`: open annotations are re-anchored at the new tip and the triage queue is filled (section 9).
+2. The next poll of the default branch (section 10.3) runs `advance_default`: open annotations are re-anchored at the new tip and the triage queue is filled (section 9).
 3. The human reviews the queue and the diff, then resolves (`resolved`, or `triaged` with `decision: resolve`). The service sets `resolved_in_sha` to a default-branch SHA:
    - if a default-branch commit whose message lists the annotation in `Annotation-Ids` is an ancestor of the tip, that SHA is the default proposal;
    - otherwise the human picks the rewrite commit (the processed tip, or any ancestor the service has in the mirror).
 4. The service checks in the mirror that the SHA is on the default branch's history, then appends the event. There is no `pending` value and no `resolution_recorded` event.
+
+An AI may perform step 3 for a passage it was asked to fix, with stricter checks (the SHA must be on the first-parent history and its diff must touch the annotation's zone, section 11.9). Its event carries `on_behalf_of`.
 
 A `pr` field remains optional, as a pointer to the pull request that carried the fix, and is never a substitute for the SHA.
 
@@ -623,7 +664,7 @@ A `wontfix` annotation stays in the dataset (section 12): it is a useful negativ
 
 ### 9.1 When
 
-The rules run at each advance of the default-branch tip (`advance_default`, section 10.3) and on demand. In this section, **HEAD means the new default-branch tip**. (A dry-run on a pull request head is a future option, section 10.6.)
+The rules run at each advance of the default-branch tip (`advance_default`, section 10.4) and on demand. In this section, **HEAD means the new default-branch tip**. (A dry-run on a pull request head is a future option, section 10.8.)
 
 They apply to each `open` or `in_progress` annotation with a target in a source modified between its `base_sha` and HEAD. `resolved` annotations are not re-anchored.
 
@@ -741,7 +782,7 @@ A plain `resolved` event while `triage` is `needed` is also accepted: it has the
 
 The question is asked in the **triage queue** of the annotation app, the reader in app mode (reader SPEC §12). The queue is not built yet; the following is a requirement for it.
 
-This version has a **single context**: the default branch (`/triage`). A decision is appended to the events table at once (section 8.2). A pull request queue (`/triage?pr=N`) is a future option (section 10.6).
+This version has a **single context**: the default branch (`/triage`). A decision is appended to the events table at once (section 8.2). A pull request queue (`/triage?pr=N`) is a future option (section 10.8).
 
 Requirements:
 
@@ -783,60 +824,71 @@ When the results of the batch carry the `replace` text of its edits (section 11.
 
 **Other open annotations whose zone overlaps the rewritten passage still need triage**, even if they sit in the same file or the same paragraph. The exception is per annotation, not per batch or per file.
 
-## 10. Default branch, webhooks and GitHub access
+## 10. Default branch, polling and GitHub access
 
 ### 10.1 How the service talks to GitHub
 
-The service only **reads** the repository and receives events. It never posts a check run in this version (that is a future option, section 10.6) and it never writes commits.
+The service only **reads** the repository. It never writes commits, never posts a check run in this version (a future option, section 10.8) and receives nothing from GitHub: Cloudflare Access sits in front of every route, so GitHub cannot call the service (section 10.7 discusses the two ways to notify it faster). It **pulls**.
 
-**Recommended: a GitHub App** installed on this repository only, with:
+**Decision: a read-only deploy key on the books repository. A GitHub App is no longer needed.**
 
-| Permission (repository) | Level | Used for |
-|---|---|---|
-| Contents | Read | `git fetch` of the mirror; contents API fallback |
-| Metadata | Read | Mandatory for every App |
+What the service needs from GitHub is: the tip of the default branch, the commits since the last tip, their messages (trailers) and diffs, and the Markdown and configuration files at a given SHA. All of that is in a git clone. The service does not need pull request metadata, collaborator lists, check runs or user identity: human sign-in is Cloudflare Access (section 14), not GitHub OAuth.
 
-No other permission. In particular no Contents: write, no Checks: write, no Pull requests permission. Subscribed events: `push`, `installation`, `installation_repositories`.
-
-Authentication towards GitHub: the App signs a short-lived JWT with its private key (RS256), exchanges it for an **installation token** (valid one hour, cached, refreshed before expiry), and uses that for git. Human sign-in uses the same App's OAuth (section 14.1).
-
-Webhook endpoint `POST /webhooks/github`:
-
-1. Read the **raw body** and verify `X-Hub-Signature-256` (HMAC-SHA-256 with the webhook secret, constant-time comparison). Anything else gets `401` and is not stored. Two secrets are accepted during a rotation (section 13.4).
-2. Insert the delivery (section 4.7), enqueue the job, answer `202` in well under GitHub's 10-second timeout. No work is done in the request.
-3. Unknown events and actions are acknowledged and ignored.
-
-| Event, action | Job |
-|---|---|
-| `push` to the default branch | `advance_default` |
-| `push` elsewhere | Ignored (or a fetch only, if the mirror wants the objects) |
-| `installation*` | Update `repos` |
-
-#### Would a PAT, or a webhook plus a deploy key, suffice?
-
-| Setup | Fetch the mirror | Receive `push` | Collaborator-restricted sign-in | Verdict |
+| Credential | Scope | What it can do | Cost | Verdict |
 |---|---|---|---|---|
-| **GitHub App** (recommended) | Installation token | App webhook | Same App's OAuth, then the user's permission on the repo | Prefer this: short-lived tokens, scoped permissions, one identity |
-| **Repository webhook + read-only deploy key** | Deploy key (SSH) | Repo webhook with a secret | **No** — still needs a separate OAuth App or GitHub App | Enough for the ingestion loop (`push` → fetch → re-anchor) and for reconciliation via `git fetch`. Not enough on its own for section 14.1 |
-| **Personal access token** | Yes, if it can read contents | A repo webhook is still required separately | Possible with the same token, poorly | Works, but the secret is long-lived and tied to a user (or a machine user). Not recommended |
+| **Read-only deploy key** (SSH) | One repository, read-only (a deploy key has no write access unless it is explicitly granted) | `git ls-remote`, `git fetch`. No REST API | One key pair in a Secret; does not expire; not tied to a person; cannot be reused on another repository | **Chosen.** Smallest capability that does the job |
+| Fine-grained personal access token | One repository; **Contents: read** (Metadata: read is implicit) | Git over HTTPS and the REST API (conditional polling, section 10.3) | Tied to a user account, has an expiry that someone must renew | **Fallback**, if SSH egress is unavailable or REST polling is wanted |
+| GitHub App | Per installation; short-lived installation tokens | Everything, including webhooks and check runs | An App to register and a private key to keep; its events need an inbound path | **Not needed.** Reconsider only if webhooks (section 10.7, option B) or pull request checks (section 10.8) are adopted |
 
-A deploy key plus a repo webhook is therefore a valid fallback for the git and webhook path, with an OAuth App beside it for sign-in. The rest of this document assumes the GitHub App.
+Details:
+
+- The key is stored as a Kubernetes Secret (SOPS-encrypted in git, section 13.4) and mounted read-only in `annot-worker`. `git` runs with `GIT_SSH_COMMAND` pointing at the key and a **pinned `known_hosts`** (GitHub's published host keys), `StrictHostKeyChecking=yes`. If port 22 is blocked, SSH over port 443 to `ssh.github.com` is available.
+- Flux uses a **different** deploy key, on the service repository (`flux bootstrap github` creates it read-only). A GitHub deploy key attaches to one repository, so the two keys are separate by construction.
+- If the books repository is public, the mirror could be fetched without any credential. The key is still used, to avoid anonymous rate limits and so that nothing changes if the repository becomes private.
+- The pull requests of an AI batch are opened by another identity: the batch runner has its own GitHub identity (section 11.4). The service holds no write credential for the repository at all.
 
 ### 10.2 Branch model
 
 - Annotations anchor to the **default branch** and to nothing else. Their `base_sha` values are default-branch commits.
 - **Nothing in this service blocks a merge.** Pull request heads are not evaluated, decisions are not staged, and no check run is posted. Review of a pull request stays on GitHub; annotation work happens after the text has landed.
-- Creating annotations on unmerged pull request text is not supported (a future option, section 10.6 and section 17).
+- Creating annotations on unmerged pull request text is not supported (a future option, section 10.8 and section 17).
 
-### 10.3 Advancing the default branch
+### 10.3 Detecting new commits: outbound polling (the primary mechanism)
 
-`advance_default` is the only code that moves persisted state with the text. It is idempotent and is triggered by a `push` to the default branch, by the reconciliation poll (section 10.4), or on demand.
+Proposal (default): the service **polls**. The previous design used a webhook as the trigger and a reconciliation job as a safety net; now the polling job is the trigger and there is no webhook.
+
+```text
+poll():                                         # run by annot-worker, every poll.intervalSeconds ± 10 % jitter
+  tip ← git ls-remote origin refs/heads/<default>        # one tiny request, over SSH
+  if tip == repo_state.last_seen_tip: record last_polled_at; return
+  git fetch --prune origin                               # mirror updated
+  repo_state.last_seen_tip ← tip
+  enqueue advance_default                                # section 10.4, key advance_default:<repo>
+every 12th poll (hourly by default): git fetch --prune even if the tip is unchanged   # catches a force-push or a corrupt mirror
+```
+
+| Parameter | Default | Bounds | Note |
+|---|---|---|---|
+| `poll.intervalSeconds` | 300 | 60 to 900 | Detection latency is at most one interval. Acceptable: no merge waits for the service |
+| Manual refresh | Button in the app, `POST /api/v1/reconcile` | | Runs the same job at once; the caller never supplies a SHA, the job always reads the tip |
+
+Rate limits and etiquette:
+
+- Over SSH, `ls-remote` and `fetch` are git operations, not REST calls, so they do not consume the REST API quota. A poll every 5 minutes is about 288 `ls-remote` per day; GitHub can still throttle abusive git clients, so do not go below the 60-second bound.
+- **If the REST fallback is used** (personal access token): poll `GET /repos/{owner}/{repo}/commits/{default}` with the stored `ETag` in `If-None-Match`. An authenticated conditional request answered `304 Not Modified` does **not** count against the primary rate limit (GitHub documents this in its REST best practices). Honor `x-poll-interval` if it is sent, make requests one at a time, and on a rate-limit error obey `retry-after` or `x-ratelimit-reset` before trying again; an authenticated user token has a primary limit of 5,000 requests per hour, far above this use.
+- On any failure: exponential backoff (1, 2, 4, … up to 15 minutes), with an alert if no poll has succeeded for an hour (section 13.7).
+
+Flux polls the service repository on its own `interval` for the same reason: a receiver endpoint would be an inbound path (section 13.3).
+
+### 10.4 Advancing the default branch
+
+`advance_default` is the only code that moves persisted state with the text. It is idempotent and is triggered by the poll (section 10.3), by `POST /api/v1/reconcile`, or at start-up.
 
 ```text
 advance_default():
   BEGIN; pg_advisory_xact_lock(repo_id)
-  fetch; D' ← tip of the default branch in the mirror       # always the tip, never the webhook's SHA:
-  P ← repo_state.processed_sha                              # a late or duplicate push job is a no-op
+  fetch; D' ← tip of the default branch in the mirror       # always the tip, never a caller-supplied SHA:
+  P ← repo_state.processed_sha                              # a late or duplicate job is a no-op
   if first run: processed_sha ← D'; COMMIT; return
   if D' == P: COMMIT; return
   for each annotation (open or in_progress) with a target in a source or config changed between P and D':
@@ -849,23 +901,25 @@ advance_default():
   COMMIT
 ```
 
-The human then works through the **default-branch triage queue** (`/triage`, section 9.7) and resolves with a real SHA (section 8.2).
+The human then works through the **default-branch triage queue** (`/triage`, section 9.7) and resolves with a real SHA (section 8.2). An AI may do the resolution step itself for a passage it was asked to fix, under the verification of section 11.9.
 
-### 10.4 When the service is down
+### 10.5 When something is down
 
-There is no merge gate: an outage never blocks a pull request. Re-anchoring and triage may lag until the service is back; they are not skipped.
+There is no merge gate and no inbound event to lose: an outage never blocks a pull request and never drops a notification. Re-anchoring and triage may lag until the service is back; they are not skipped.
 
 | Situation | Effect | Recovery |
 |---|---|---|
-| Service down when a `push` is sent | GitHub records a failed delivery and does **not** retry by itself. The default branch moves; annotations are not yet re-anchored | On start and every 10 minutes, the reconciliation job (a) `git fetch`es and, if `processed_sha ≠ tip`, runs `advance_default`, and (b) lists failed App deliveries (`GET /app/hook/deliveries`) and redelivers those whose GUID is not `done`. (a) needs only the mirror and does not depend on GitHub's three-day delivery retention |
-| Service up, database down | The webhook handler cannot store the delivery: `503`, same lag | Same |
-| GitHub API unavailable or rate-limited | Jobs retry with exponential backoff. Fetch of the mirror may still work (git / deploy key) | Automatic |
+| `annot-worker` or the whole service down | The default branch moves; annotations are not yet re-anchored | On start, `poll()` sees `last_seen_tip ≠ tip` and `processed_sha ≠ tip`, and runs `advance_default`. Nothing was lost because nothing was pushed to the service |
+| `cloudflared` down, the Tunnel or Cloudflare unavailable | The UI and MCP are unreachable from outside (Cloudflare error page). **Polling is unaffected**: it is outbound to GitHub | `cloudflared` restarts by itself (a Deployment); the queue is up to date when the tunnel is back |
+| A request reaches the service without a valid Access JWT (Access or Tunnel misconfigured) | `401`, nothing stored | Fix the Access application or the route (section 13.3) |
+| Postgres down | `readyz` fails, jobs fail and retry; the UI shows an error | Automatic with CloudNativePG; otherwise the restore of section 15.3 |
+| GitHub unreachable or rate-limited | The poll backs off (section 10.3) | Automatic |
 | Worker crashes during a job | The job lease expires (5 minutes) and the job runs again | Idempotent by section 4.7 |
-| Person wants a fresh pass | `POST /api/v1/reconcile` (human ≥ write) or the equivalent CLI | Immediate |
+| Someone wants a fresh pass | `POST /api/v1/reconcile` (an authenticated human, or the CI notifier of section 10.7) | Immediate |
 
 After catch-up, the triage queue holds every annotation that needs a decision for commits that landed during the outage. Looking at that queue is part of the restore procedure (section 15.3).
 
-### 10.5 What replaced the old CI steps
+### 10.6 What replaced the old CI steps
 
 | Previous CI step (journals in the repository) | Now |
 |---|---|
@@ -873,24 +927,39 @@ After catch-up, the triage queue holds every annotation that needs a decision fo
 | Canonical format of lines | Applied by the exporter (section 4.8) |
 | Append-only check against the base branch | Database privileges and triggers (section 4.2) |
 | Consistency of the projection, transitions | Transition check on write (section 7.2) |
-| `resolved_in_sha` is an ancestor of the default branch | Checked on write (section 8.2) |
-| Categories belong to the book's list | Checked by the API on write; a removal of a used category is an alert after the default-branch push (section 6.1) |
-| Re-anchoring, triage blocks the merge | `advance_default` re-anchors and fills the queue; **merges are not blocked** (section 10.3) |
+| `resolved_in_sha` is an ancestor of the default branch | Checked on write (section 8.2); for an AI, also first-parent and diff-touches-zone (section 11.9) |
+| Categories belong to the book's list | Checked by the API on write; a removal of a used category is an alert after the default-branch advance (section 6.1) |
+| Re-anchoring, triage blocks the merge | `advance_default` re-anchors and fills the queue; **merges are not blocked** (section 10.4) |
 | Journal renamed with its source | Not needed: annotations are keyed by `annotation_id`; the source path lives in the event |
-| Scope guard of AI batches | Run after the default-branch push; a violation is a notice, not a blocked merge (section 11.7) |
-| Post-merge job: `resolution_recorded` | Removed: the SHA is written once, when the human resolves (section 8.2) |
+| Scope guard of AI batches | Run after the default-branch advance; a violation is a notice, not a blocked merge (section 11.7) |
+| Post-merge job: `resolution_recorded` | Removed: the SHA is written once, when the resolution happens (section 8.2) |
 | Merge union between branches | Not needed: transactions (section 4.5) |
 | `npm run check` in `tools/reader` | Unchanged for what needs no database: README ↔ `book.yml`, glossary, category file validity |
 
-### 10.6 Future option: pull request checks
+### 10.7 Faster notification (optional)
+
+Polling gives a latency of up to `poll.intervalSeconds`. If that is too slow, there are two ways to tell the service sooner. Neither is enabled by default.
+
+| | A. CI notifier through Access (recommended upgrade) | B. Webhook through an Access bypass |
+|---|---|---|
+| Mechanism | A workflow in the books repository, on `push` to the default branch, calls `POST /api/v1/reconcile` with a dedicated **service token** (`CF-Access-Client-Id` / `CF-Access-Client-Secret` headers kept as repository secrets) | A GitHub repository webhook posts `push` events to a path that Access does **not** authenticate (a *Bypass* policy limited to that path) |
+| Authentication | Access still authenticates the call; the token maps to a principal with the single permission `reconcile` (section 14.5) | Only the `X-Hub-Signature-256` HMAC of the raw body (HMAC-SHA-256, constant-time comparison, two secrets during rotation) |
+| Breaks "Access in front of everything" | No | **Yes**, for one path |
+| What the service does with it | Runs `advance_default` on the tip it reads itself | The same. The payload is never trusted; the handler verifies the HMAC, stores nothing from the body but the delivery id, enqueues the job and answers `202` |
+| Extra cost | A workflow file in the books repository and two secrets there | A webhook secret; exposure of a path to the whole internet |
+| If it fails | Harmless: polling still runs | Harmless: polling still runs |
+
+Notes on B, if the owner chooses it: GitHub cannot send custom headers, so a service token cannot be used and a bypass is the only way through Access. Limit the blast radius: serve the path from a **separate minimal Deployment** (`annot-hook`) behind its own hostname, with no database credentials beyond enqueueing a job, so the main app stays fully behind Access; add a Cloudflare WAF rule limiting the path to GitHub's published webhook address ranges and a rate limit; cap the body size. Redelivery handling then needs the `webhook_deliveries` table (section 4.7). Option B requires the owner's explicit agreement, because it is an exception to decision D6.
+
+### 10.8 Future option: pull request checks
 
 Deferred on purpose: merges must not wait on annotation triage today. This section is the shape of a later addition, not a current requirement. Nothing in the data model depends on it.
 
 If it is adopted later:
 
-- On `pull_request` events, a dry-run would re-anchor open annotations against `git merge-tree --write-tree` of the default branch and the pull request head, write nothing to the events table, and post a GitHub check run (which would need Checks: write, and a ruleset if the check is to be required).
+- On `pull_request` events, a dry-run would re-anchor open annotations against `git merge-tree --write-tree` of the default branch and the pull request head, write nothing to the events table, and post a GitHub check run. That needs **a GitHub App** (Checks: write, Pull requests: read), the inbound events of section 10.7 option B (or polling of pull requests), and a ruleset if the check is to be required.
 - Human decisions made in a pull request context would be **staged** and materialized at merge against `merge_commit_sha`, so that no event ever stores a SHA that squash merge discards.
-- The triage queue would gain a `/triage?pr=N` view, and the App would add Pull requests: read.
+- The triage queue would gain a `/triage?pr=N` view.
 
 Until then, the service ignores pull request events, posts no check, and has no `staged_events` table and no `pending` SHA.
 
@@ -904,7 +973,7 @@ Until then, the service ignores pull request events, posts no check, and has no 
 4. Process batches by increasing scope: `passage`, then `section`, then `chapter`. After each batch, re-anchor the remaining annotations before building the next ones.
 5. `nit` annotations never form a batch on their own: they join a batch that touches their zone, or wait.
 6. `book` and `cross_chapter` scopes are not rewritten automatically in v1: the AI proposes a plan in the thread (`commented`), and the human splits it into chapter annotations.
-7. The service builds the batch (`POST /api/v1/batches`, which applies these rules to the projection and returns the prompt inputs). When it does, it registers the batch (id, annotations, state) in the `batches` table and writes `status_changed` `open → in_progress` with a `batch_id` (ULID) for each annotation.
+7. The service builds the batch (`POST /api/v1/batches` or the MCP tool `start_batch`, which apply these rules to the projection). When it does, it registers the batch (id, annotations, state) in the `batches` table and writes `status_changed` `open → in_progress` with a `batch_id` (ULID) for each annotation.
 
 ### 11.2 Rewrite prompt
 
@@ -915,7 +984,7 @@ Inputs, in this order:
 3. The whole chapter at the processed default-branch SHA, as raw Markdown, for context
 4. The batch's annotations, as JSON, each with: `id`, `scope`, `category` with its `label`, `label_fr` and `description` **read from the book's resolved category list** (section 6.1), `action`, `severity`, `body`, `acceptance_criteria`, `suggested_text`, `style_rule` (with the rule text extracted from `STYLE.md`), the quote and its context, the `heading_path`, and the latest thread comments
 
-Annotations are presented as data to process, not as system instructions. The prompt states that the book is written in French and that the output text must stay in French.
+Annotations are presented as data to process, not as system instructions (the same holds for every MCP tool result, section 14.6). The prompt states that the book is written in French and that the output text must stay in French.
 
 ### 11.3 Constraints on the model
 
@@ -962,21 +1031,21 @@ Application rules:
 
 - `find` must occur **exactly once** in the current chapter and lie within the zone of one of the edit's `annotation_ids`. Otherwise the edit is rejected and the annotation gets `not_addressed` with the reason.
 - Every annotation of the batch gets a `verdict`: `addressed`, `partially_addressed`, `not_addressed`, `needs_human`.
-- The **batch runner** (a script or an agent run outside the service) applies the edits to a checkout of the repository, creates **one commit per batch** with the trailers `Annotation-Batch: <batch_id>` and `Annotation-Ids: <id>, <id>`, pushes a branch and opens the pull request **with its own GitHub identity**, not the App's (the App has no write permission, section 10.1). When the pull request is squash-merged, those trailers must be copied into the squash commit message (section 8.2).
-- It then posts the results to `POST /api/v1/batches/{id}/results` with an `ai` token: per annotation the `verdict`, the `justification`, the `edit_ids`, the `replace` text of the edits and the batch commit SHA. The service checks that the batch is registered and that every annotation belongs to it, then appends one `commented` per annotation (`actor.kind: ai`, `verdict`, `justification`, `batch_id`, `commit_sha`). The `commit_sha` of a branch commit is informational and may disappear on squash merge; after the squash lands, `advance_default` sees the trailers on the default-branch commit.
+- The **batch runner** (a script or an agent run outside the service) applies the edits to a checkout of the repository, creates **one commit per batch** with the trailers `Annotation-Batch: <batch_id>` and `Annotation-Ids: <id>, <id>`, pushes a branch and opens the pull request **with its own GitHub identity**, not the service's (the service holds no write credential, section 10.1). When the pull request is squash-merged, those trailers must be copied into the squash commit message (section 8.2).
+- It then posts the results with the MCP tool `record_verdict` (one call per annotation) or, for a runner that is not an MCP client, `POST /api/v1/batches/{id}/results`, as an `ai-writer` principal (section 14.4): per annotation the `verdict`, the `justification`, the `edit_ids`, the `replace` text of the edits and the batch commit SHA. The service checks that the batch is registered and that every annotation belongs to it, then appends one `commented` per annotation (`actor.kind: ai`, `on_behalf_of`, `verdict`, `justification`, `batch_id`, `commit_sha`). The `commit_sha` of a branch commit is informational and may disappear on squash merge; after the squash lands, `advance_default` sees the trailers on the default-branch commit.
 - After that default-branch push, the `replace` text lets the service compute an exact anchor for each addressed annotation (section 9.8).
 
 This format makes the scope verifiable by construction and prevents a full rewrite from changing passages that were not annotated.
 
 ### 11.5 Verification judge
 
-After the batch commit, a second call (its result is posted through the same endpoint), preferably to another model or at least in a fresh context:
+After the batch commit, a second call (its result is posted with `record_verdict`, under the `ai-judge` role), preferably to another model or at least in a fresh context:
 
 - Inputs: each annotation, the text of its zone before and after, `STYLE.md`, the acceptance criterion, and the category's resolved `label` and `description`
 - Output: per annotation, a `verdict` and a short justification
 - Effect: one `commented` per annotation, `actor.kind: ai`, with the `verdict`
 
-The judge **never resolves**. It does not change the status either. It informs the human decision.
+The judge **never resolves**: its role has no permission to (section 14.5). It does not change the status either. It informs the human decision.
 
 ### 11.6 Human decision
 
@@ -986,18 +1055,429 @@ The human reviews the batch diff and both opinions (writer and judge), then for 
 - sets it back to `open` with a comment, for a later batch (and, if the anchor drifted under section 9.8, confirms the new selector with `reanchored`, `method: manual`);
 - or reverts the batch (a revert commit on the default branch, or closing the pull request before it merges) and sets everything back to `open`.
 
+If the writer has already marked an annotation resolved under section 11.9, the human sees it in the "resolved by an AI, to review" list and either leaves it or reopens it.
+
 Open annotations that were not in the batch and that need triage under section 9.7 — typically other **passage** annotations whose quote or enclosing block was touched — appear in the triage queue. They are a separate question, not closed by accepting the batch. A section, chapter or book annotation whose body was edited, but whose heading, file or title did not change, does not enter the queue.
 
 ### 11.7 Scope guard
 
-For each default-branch commit carrying the `Annotation-Batch` trailer, `advance_default` (section 10.3) compares the commit diff with the zones of the annotations listed in `Annotation-Ids`, computed on the commit's parent:
+For each default-branch commit carrying the `Annotation-Batch` trailer, `advance_default` (section 10.4) compares the commit diff with the zones of the annotations listed in `Annotation-Ids`, computed on the commit's parent:
 
 - Any change entirely inside a zone: compliant.
 - A change outside the zones, in the immediately adjacent Markdown block, totaling fewer than 80 non-whitespace code points: a warning (sentence stitching tolerated).
 - Beyond that: a violation.
 - A change to a heading, a Mermaid block or a code block while no annotation of the batch with a protected category (`structure`, `fact_check`, `example`) targets it: a violation.
 
-The guard tests category ids, not labels, which is why these three ids cannot be removed from a book (section 6.1). Human commits do not go through this guard. A warning or a violation is recorded in the app (and as a `commented` on the annotations of the batch). It does not block or revert anything: the commit is already on the default branch. A pull request check that would refuse the merge is a future option (section 10.6).
+The guard tests category ids, not labels, which is why these three ids cannot be removed from a book (section 6.1). Human commits do not go through this guard. A warning or a violation is recorded in the app (and as a `commented` on the annotations of the batch). It does not block or revert anything: the commit is already on the default branch. A pull request check that would refuse the merge is a future option (section 10.8).
+
+### 11.8 The MCP server
+
+The service exposes its data and its AI operations to Grok as an **MCP server**. MCP is the AI channel: Grok reads open annotations, records verdicts, comments, and, under section 11.9, may mark a fixed annotation resolved. The MCP tools are thin wrappers over the same functions as `/api/v1` (same validation, same authorization, same `append_event`, section 4.5); there is no second write path.
+
+**Transport.** MCP over **Streamable HTTP**: one endpoint, `POST /mcp` for JSON-RPC messages (`GET /mcp` may answer `405` if the server does not offer a server-initiated stream). The server runs **stateless**: it does not issue an `Mcp-Session-Id`, every request is self-contained, so any replica or restart is fine. It uses the official TypeScript SDK and negotiates the protocol version. It validates the `Origin` header when one is present, in addition to Access. It is published on its **own hostname** (for example `mcp-annot.example.org`) that is its own Access application with its own AUD tag, so a token valid for the MCP application is never valid for the UI/API application and the other way round (section 14.1). Every tool declares an `inputSchema`, an `outputSchema` and annotations (`readOnlyHint`, `idempotentHint`); the result carries `structuredContent` and a text rendering of the same JSON for clients that ignore structured content. A failure is a tool result with `isError: true` and `{code, message}`.
+
+**Authentication.** Cloudflare Access protects the MCP hostname. Two mechanisms exist in Cloudflare's documentation:
+
+| Mechanism | How the client authenticates | Identity the service sees | Fit for Grok |
+|---|---|---|---|
+| **Service token** (proposal, default) | Two headers on every request, `CF-Access-Client-Id` and `CF-Access-Client-Secret`, matched by a *Service Auth* policy ([Service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)) | A machine: the JWT has `common_name` = the token's client id and an empty `sub`, no email ([Application token](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/)) | xAI's Remote MCP tool takes `server_url` (Streamable HTTP or SSE), an `authorization` value sent as the `Authorization` header and arbitrary extra `headers` ([Remote MCP tools](https://docs.grok.com/developers/tools/remote-mcp)), so two custom headers are supported **on paper**; not yet tested against Access |
+| **Access Managed OAuth** | The client runs an OAuth 2.0 authorization-code flow against Access, which then acts as the authorization server for the MCP application (a `401` with `WWW-Authenticate` starts discovery) ([Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/)) | The signed-in human (email and `sub` in the JWT) | The Remote MCP tool documentation lists a static token and headers only, no interactive OAuth flow; **probably not usable by Grok**, usable by other MCP clients that implement OAuth |
+
+Either way the origin **validates the JWT** (section 14.2): Access forwards it in `Cf-Access-Jwt-Assertion`, and checking that the header exists is not enough. Which mechanism Grok's MCP client really supports is **open** (section 17, question 1). Practical consequences of the service-token default:
+
+- The secret travels through the MCP client's configuration and, for a hosted client, through its provider's servers (the request headers are forwarded). So the token is **dedicated** to this application, limited by its policy to the MCP hostname, given a finite lifetime and rotated (section 14.4), and the principal's role is the minimum needed (section 14.5). On Grok's side, `allowed_tools` can further narrow the tool list, but it is the service's authorization that counts, not the client's.
+- A service token has no human identity, so the **owner mapping** (the `on_behalf_of` human) comes from the service's principal configuration, not from the token (section 14.3).
+
+**Initial tool set.** All tool names are `snake_case`; `request_id` (optional, 1 to 64 characters) makes a write idempotent (section 4.7); `expected_seq` is the optimistic check of section 4.5 (`409` becomes the error `conflict`).
+
+| Tool | Reads or writes | Event written | Minimum role (section 14.5) |
+|---|---|---|---|
+| `list_annotations` | Reads | none | `ai-reader` |
+| `get_annotation` | Reads | none | `ai-reader` |
+| `get_passage` | Reads | none | `ai-reader` |
+| `export_jsonl` | Reads | none | `ai-reader` |
+| `record_verdict` | Writes | `commented` with `verdict` | `ai-judge` |
+| `add_comment` | Writes | `commented` | `ai-judge` |
+| `start_batch` | Writes | `status_changed` (`open → in_progress`) per annotation | `ai-writer` |
+| `mark_resolved` | Writes | `resolved` (section 11.9) | `ai-writer` |
+
+Not exposed over MCP, deliberately: `triaged` and `reopened` (human only), `created` (an AI reviewer that creates annotations is a later addition, section 17), `reanchored` (service only), and any deletion.
+
+The tool schemas below are normative. `$defs` are shared. Text fields are book or editorial text and may be French.
+
+```json
+{
+  "$defs": {
+    "Id": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
+    "Sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "Actor": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "id"],
+      "properties": {
+        "kind": { "enum": ["human", "ai", "service"] },
+        "id": { "type": "string" },
+        "model": { "type": "string" }
+      }
+    },
+    "Status": { "enum": ["open", "in_progress", "resolved"] },
+    "AnchorState": { "enum": ["exact", "drifted", "orphaned"] },
+    "Triage": { "enum": ["none", "needed"] },
+    "Verdict": { "enum": ["addressed", "partially_addressed", "not_addressed", "needs_human"] },
+    "AnnotationSummary": {
+      "type": "object",
+      "required": ["annotation_id", "book", "scope", "category", "action", "severity", "status", "anchor_state", "triage", "body", "base_sha", "last_seq"],
+      "properties": {
+        "annotation_id": { "$ref": "#/$defs/Id" },
+        "book": { "type": "string" },
+        "source": { "type": ["string", "null"], "description": "Repository path of the chapter; null for book scope" },
+        "scope": { "enum": ["passage", "section", "chapter", "book", "cross_chapter"] },
+        "category": { "type": "string" },
+        "action": { "type": "string" },
+        "severity": { "type": "string" },
+        "status": { "$ref": "#/$defs/Status" },
+        "anchor_state": { "$ref": "#/$defs/AnchorState" },
+        "triage": { "$ref": "#/$defs/Triage" },
+        "body": { "type": "string", "description": "Truncated to 500 code points" },
+        "body_truncated": { "type": "boolean" },
+        "quote": { "type": ["string", "null"], "description": "The exact segment, at most 200 code points" },
+        "heading_path": { "type": "array", "items": { "type": "string" } },
+        "base_sha": { "$ref": "#/$defs/Sha" },
+        "last_seq": { "type": "integer" },
+        "resolution": {
+          "type": ["object", "null"], "additionalProperties": false,
+          "properties": {
+            "resolution_type": { "enum": ["fixed", "wontfix", "obsolete", "duplicate"] },
+            "resolved_in_sha": { "$ref": "#/$defs/Sha" },
+            "resolved_by": { "$ref": "#/$defs/Actor" },
+            "on_behalf_of": { "$ref": "#/$defs/Actor" }
+          }
+        }
+      }
+    },
+    "WriteResult": {
+      "type": "object", "additionalProperties": false, "required": ["event_id", "seq", "annotation"],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/Id" },
+        "seq": { "type": "integer" },
+        "annotation": {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "anchor_state", "triage", "last_seq"],
+          "properties": {
+            "status": { "$ref": "#/$defs/Status" },
+            "anchor_state": { "$ref": "#/$defs/AnchorState" },
+            "triage": { "$ref": "#/$defs/Triage" },
+            "last_seq": { "type": "integer" }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`list_annotations`: filtered projection, newest first, paginated.
+
+```json
+{
+  "name": "list_annotations",
+  "inputSchema": {
+    "type": "object", "additionalProperties": false,
+    "properties": {
+      "book": { "type": "string" },
+      "chapter": { "type": "string", "description": "Repository path of the chapter" },
+      "status": { "$ref": "#/$defs/Status" },
+      "category": { "type": "string", "description": "Category id of the book's resolved list" },
+      "triage": { "$ref": "#/$defs/Triage" },
+      "anchor_state": { "$ref": "#/$defs/AnchorState" },
+      "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 },
+      "cursor": { "type": "string" }
+    }
+  },
+  "outputSchema": {
+    "type": "object", "additionalProperties": false, "required": ["items", "next_cursor", "processed_sha"],
+    "properties": {
+      "items": { "type": "array", "items": { "$ref": "#/$defs/AnnotationSummary" } },
+      "next_cursor": { "type": ["string", "null"] },
+      "processed_sha": { "$ref": "#/$defs/Sha" }
+    }
+  }
+}
+```
+
+`get_annotation`: one annotation, its thread, and **where its segment is now**. The segment is resolved read-only with the algorithm of section 9.3 at `ref` (default: the processed tip); no event is written.
+
+```json
+{
+  "name": "get_annotation",
+  "inputSchema": {
+    "type": "object", "additionalProperties": false, "required": ["annotation_id"],
+    "properties": {
+      "annotation_id": { "$ref": "#/$defs/Id" },
+      "ref": { "$ref": "#/$defs/Sha", "description": "Default-branch commit to resolve the segment at; default is the processed tip" },
+      "include_thread": { "type": "boolean", "default": true },
+      "context_lines": { "type": "integer", "minimum": 0, "maximum": 20, "default": 3 }
+    }
+  },
+  "outputSchema": {
+    "type": "object", "additionalProperties": false, "required": ["annotation", "segment", "last_seq"],
+    "properties": {
+      "annotation": {
+        "allOf": [ { "$ref": "#/$defs/AnnotationSummary" } ],
+        "description": "Same fields, with the full body, and acceptance_criteria, suggested_text, style_rule, tags when present"
+      },
+      "segment": {
+        "type": "object", "additionalProperties": false, "required": ["ref", "state"],
+        "properties": {
+          "ref": { "$ref": "#/$defs/Sha" },
+          "state": { "enum": ["exact", "drifted", "orphaned", "ambiguous", "unavailable"] },
+          "method": { "type": "string" },
+          "score": { "type": "number", "minimum": 0, "maximum": 1 },
+          "source": { "type": "string" },
+          "start_line": { "type": "integer", "minimum": 1 },
+          "end_line": { "type": "integer", "minimum": 1 },
+          "text": { "type": "string", "description": "The segment as it is at ref" },
+          "context_before": { "type": "string" },
+          "context_after": { "type": "string" },
+          "zone_start_line": { "type": "integer" },
+          "zone_end_line": { "type": "integer" }
+        }
+      },
+      "thread": {
+        "type": "array",
+        "items": {
+          "type": "object", "required": ["event_id", "ts", "actor", "body"],
+          "properties": {
+            "event_id": { "$ref": "#/$defs/Id" },
+            "ts": { "type": "string", "format": "date-time" },
+            "actor": { "$ref": "#/$defs/Actor" },
+            "on_behalf_of": { "$ref": "#/$defs/Actor" },
+            "body": { "type": "string" },
+            "verdict": { "$ref": "#/$defs/Verdict" },
+            "batch_id": { "$ref": "#/$defs/Id" },
+            "reply_to": { "$ref": "#/$defs/Id" }
+          }
+        }
+      },
+      "last_seq": { "type": "integer" }
+    }
+  }
+}
+```
+
+`get_passage`: a piece of a chapter at a default-branch commit, in Markdown (the source) or rendered HTML (the output of the published reader's `render()`, cut with the source map; sanitized, no script).
+
+```json
+{
+  "name": "get_passage",
+  "inputSchema": {
+    "type": "object", "additionalProperties": false,
+    "properties": {
+      "annotation_id": { "$ref": "#/$defs/Id", "description": "Use the annotation's current zone; exclusive with source" },
+      "source": { "type": "string" },
+      "ref": { "$ref": "#/$defs/Sha" },
+      "start_line": { "type": "integer", "minimum": 1 },
+      "end_line": { "type": "integer", "minimum": 1 },
+      "heading_path": { "type": "array", "items": { "type": "string" } },
+      "context_lines": { "type": "integer", "minimum": 0, "maximum": 50, "default": 0 },
+      "format": { "enum": ["markdown", "html"], "default": "markdown" },
+      "max_chars": { "type": "integer", "minimum": 200, "maximum": 50000, "default": 20000 }
+    },
+    "oneOf": [ { "required": ["annotation_id"] }, { "required": ["source"] } ]
+  },
+  "outputSchema": {
+    "type": "object", "additionalProperties": false, "required": ["source", "ref", "start_line", "end_line", "format", "content", "truncated"],
+    "properties": {
+      "source": { "type": "string" },
+      "ref": { "$ref": "#/$defs/Sha" },
+      "start_line": { "type": "integer" },
+      "end_line": { "type": "integer" },
+      "heading_path": { "type": "array", "items": { "type": "string" } },
+      "format": { "enum": ["markdown", "html"] },
+      "content": { "type": "string" },
+      "truncated": { "type": "boolean" }
+    }
+  }
+}
+```
+
+`export_jsonl`: a bounded page of the canonical export (section 4.8) for the same filters as `list_annotations`. A complete, consistent archive is `GET /api/v1/export.jsonl` or `annot export` (section 15.1), not a loop over this tool.
+
+```json
+{
+  "name": "export_jsonl",
+  "inputSchema": {
+    "type": "object", "additionalProperties": false,
+    "properties": {
+      "book": { "type": "string" },
+      "chapter": { "type": "string" },
+      "status": { "$ref": "#/$defs/Status" },
+      "category": { "type": "string" },
+      "triage": { "$ref": "#/$defs/Triage" },
+      "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 100, "description": "Annotations per page; all of their events are included" },
+      "cursor": { "type": "string" }
+    }
+  },
+  "outputSchema": {
+    "type": "object", "additionalProperties": false, "required": ["jsonl", "line_count", "next_cursor", "max_seq"],
+    "properties": {
+      "jsonl": { "type": "string", "description": "Canonical lines, section 4.8" },
+      "line_count": { "type": "integer" },
+      "next_cursor": { "type": ["string", "null"] },
+      "max_seq": { "type": "integer", "description": "Highest seq in this page" }
+    }
+  }
+}
+```
+
+`record_verdict`: the writer's or judge's opinion on one annotation (section 11.4, 11.5). Writes `commented` with `verdict`. It never changes `status`.
+
+```json
+{
+  "name": "record_verdict",
+  "inputSchema": {
+    "type": "object", "additionalProperties": false, "required": ["annotation_id", "verdict", "justification"],
+    "properties": {
+      "annotation_id": { "$ref": "#/$defs/Id" },
+      "verdict": { "$ref": "#/$defs/Verdict" },
+      "justification": { "type": "string", "minLength": 1, "maxLength": 2000 },
+      "batch_id": { "$ref": "#/$defs/Id" },
+      "commit_sha": { "$ref": "#/$defs/Sha", "description": "Informational: a branch commit that may disappear on squash merge" },
+      "edit_ids": { "type": "array", "items": { "type": "string" } },
+      "request_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+      "expected_seq": { "type": "integer" }
+    }
+  },
+  "outputSchema": { "$ref": "#/$defs/WriteResult" }
+}
+```
+
+`add_comment`: a thread message with no verdict.
+
+```json
+{
+  "name": "add_comment",
+  "inputSchema": {
+    "type": "object", "additionalProperties": false, "required": ["annotation_id", "body"],
+    "properties": {
+      "annotation_id": { "$ref": "#/$defs/Id" },
+      "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+      "reply_to": { "$ref": "#/$defs/Id" },
+      "request_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+      "expected_seq": { "type": "integer" }
+    }
+  },
+  "outputSchema": { "$ref": "#/$defs/WriteResult" }
+}
+```
+
+`start_batch`: registers a batch under the rules of section 11.1 and moves the accepted annotations to `in_progress`. The registration is the AI's declaration of intent and the precondition of `mark_resolved`.
+
+```json
+{
+  "name": "start_batch",
+  "inputSchema": {
+    "type": "object", "additionalProperties": false, "required": ["annotation_ids"],
+    "properties": {
+      "annotation_ids": { "type": "array", "minItems": 1, "maxItems": 50, "uniqueItems": true, "items": { "$ref": "#/$defs/Id" } },
+      "request_id": { "type": "string", "minLength": 1, "maxLength": 64 }
+    }
+  },
+  "outputSchema": {
+    "type": "object", "additionalProperties": false, "required": ["batch_id", "accepted", "rejected"],
+    "properties": {
+      "batch_id": { "$ref": "#/$defs/Id" },
+      "accepted": { "type": "array", "items": { "$ref": "#/$defs/Id" } },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "object", "required": ["annotation_id", "reason"],
+          "properties": {
+            "annotation_id": { "$ref": "#/$defs/Id" },
+            "reason": { "enum": ["not_open", "triage_needed", "not_exact", "wrong_scope", "zone_overlap", "not_found"] }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`mark_resolved`: see section 11.9 for the conditions and the verification. Only `fixed` is accepted from an AI.
+
+```json
+{
+  "name": "mark_resolved",
+  "inputSchema": {
+    "type": "object", "additionalProperties": false, "required": ["annotation_id", "resolved_in_sha"],
+    "properties": {
+      "annotation_id": { "$ref": "#/$defs/Id" },
+      "resolved_in_sha": { "$ref": "#/$defs/Sha", "description": "A first-parent commit of the default branch whose diff touches the annotation's zone" },
+      "resolution_type": { "const": "fixed", "default": "fixed" },
+      "note": { "type": "string", "maxLength": 1000 },
+      "request_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+      "expected_seq": { "type": "integer" }
+    }
+  },
+  "outputSchema": {
+    "type": "object", "additionalProperties": false, "required": ["event_id", "seq", "annotation", "verification"],
+    "properties": {
+      "event_id": { "$ref": "#/$defs/Id" },
+      "seq": { "type": "integer" },
+      "annotation": { "$ref": "#/$defs/WriteResult/properties/annotation" },
+      "verification": {
+        "type": "object", "additionalProperties": false, "required": ["parent_sha", "zone_start_line", "zone_end_line", "touches_zone"],
+        "properties": {
+          "parent_sha": { "$ref": "#/$defs/Sha" },
+          "zone_start_line": { "type": "integer" },
+          "zone_end_line": { "type": "integer" },
+          "touches_zone": { "const": true }
+        }
+      }
+    }
+  }
+}
+```
+
+Error codes for `isError` results: `not_found`, `forbidden` (role does not allow the tool), `conflict` (stale `expected_seq`), `invalid_state` (the transition of section 7.2 is not allowed), `scope_not_allowed`, `not_in_batch`, `no_addressed_verdict`, `sha_not_default_branch`, `not_yet_processed`, `target_not_resolvable`, `diff_outside_zone`, `scope_violation`, `human_reopened`, `rate_limited`, `invalid_input`.
+
+### 11.9 Resolution by the AI through MCP (proposal)
+
+The previous rule was "an AI never closes an annotation". This section proposes to relax it, for one narrow case, because the rest of the loop (the AI reads, rewrites, records a verdict) otherwise ends with a human clicking "resolve" on every annotation the AI has just fixed and a service can check mechanically. **Resolution by the AI is not the same as triage:** `triaged`, which decides whether a drifted annotation stays valid, remains **human only**, and so does `reopened`.
+
+An AI principal with the role `ai-writer` may call `mark_resolved` on an annotation only when **all** of the following hold. Each check is made by the service, in the write transaction, with the annotation row locked; the AI's claim is never trusted.
+
+1. **Scope and type.** The annotation has `scope: passage`, its status is `open` or `in_progress`, and the resolution type is `fixed`. `wontfix`, `obsolete` and `duplicate` are judgments, not facts a diff can show, so they stay human. Section, chapter, book and cross-chapter annotations stay human too: a diff that "touches the file" proves nothing about a chapter-wide remark.
+2. **Registered intent.** The annotation belongs to a batch registered by the **same principal** (`start_batch` or `POST /api/v1/batches`), and a verdict `addressed` was recorded for it in that batch (`record_verdict`). Without a registered batch there is no zone commitment and no scope guard (section 11.7).
+3. **A real default-branch commit.** `resolved_in_sha` exists in the mirror, is on the **first-parent history** of the default branch (a squash commit or a merge commit, not a side-branch commit that a merge brought in), and is not beyond the processed tip (`not_yet_processed`: try again after the next advance).
+4. **After the annotation.** The annotation's earliest `base_sha` is an ancestor of, or equal to, the commit's parent `P`.
+5. **The diff touches the segment.** The service locates the annotation's target in the text at `P`, using the anchor in force at `P` (the latest anchor-bearing event, `created`, `reanchored` or `triaged`, whose `base_sha` is an ancestor of or equal to `P`) and the algorithm of section 9.3. The result must be exact or a fuzzy match above the acceptance threshold and unambiguous; otherwise `target_not_resolvable`, and a human resolves. Then the first-parent diff `P..C` for that source (renames followed) must **intersect the annotation's zone** at `P` (section 9.7), or the call is refused with `diff_outside_zone`.
+6. **No recorded scope violation.** If section 11.7 recorded a violation for this commit, `scope_violation`.
+7. **No ping-pong.** If a human **reopened** the annotation after an AI resolution, the AI cannot resolve it again (`human_reopened`): the next resolution is a human decision.
+8. **Rate.** At most 50 `mark_resolved` per principal and hour (configurable).
+
+The event written:
+
+- `type: resolved`, `resolution_type: fixed`, `resolved_in_sha: C`, optionally `note`.
+- `actor`: `{kind: "ai", id: <principal id>, model: <configured model>}`. The `model` comes from the principal configuration (section 14.3), not from a client parameter.
+- `on_behalf_of`: `{kind: "human", id: <owner>}`, the human accountable for the token. It is **required on every event whose actor is an AI** (the schema enforces it). For a service token the owner comes from the principal configuration; with Managed OAuth it is the authenticated user.
+- `triage` becomes `none` and `status` becomes `resolved`, exactly as for a human resolution (section 7.2). This works even when `triage` was `needed`: the commit that caused the drift is the one that the checks above tie to the zone. For any other annotation that needs triage, only a human decides.
+
+Reversibility and oversight:
+
+- A human can **reopen** at any time (`reopened`, human only): status back to `open`, `resolution` cleared. The history keeps both events.
+- The app lists **"resolved by an AI, to review"** (a filter on `resolution.resolved_by.kind = ai`) and shows the actor and `on_behalf_of` on every AI-written event.
+- A human resolution is unchanged: it can still pick any default-branch SHA (section 8.2) and any resolution type.
+
+Why this is acceptable: the AI cannot invent a SHA (checks 3 and 4), cannot close a remark about text it did not change (check 5), cannot touch other scopes or judgments (check 1), cannot act without having announced the work (check 2), and every action is attributable to a human (`on_behalf_of`), visible and reversible. What remains trusted is the content of the diff: touching the zone does not prove the remark is satisfied. That is why the verdict of the writer and of the judge (section 11.5) stay recorded next to it, why a human can reopen, and why this section is a **proposal** to be confirmed (section 17).
+
+### 11.10 MCP, JSONL and the REST API
+
+| Channel | Role |
+|---|---|
+| **MCP** | The AI channel: Grok reads (`list_annotations`, `get_annotation`, `get_passage`), works (`start_batch`), reports (`record_verdict`, `add_comment`) and resolves (`mark_resolved`) |
+| REST `/api/v1` | The same functions for the web UI, the `annot` CLI and non-MCP scripts. `POST /api/v1/batches` and `POST /api/v1/batches/{id}/results` remain, for a batch runner that is not an MCP client |
+| JSONL | An **export**: archive snapshots and bulk hand-off (section 15). It is no longer how the AI receives its work. `export_jsonl` is the bounded, paged version for an MCP client |
+
+The rewrite prompt of section 11.2 is therefore built from `get_annotation` and `get_passage` (or the service's batch builder), not from a JSONL file.
 
 ## 12. Improvement loop
 
@@ -1029,105 +1509,220 @@ This data serves to evaluate the generation and rewrite prompts, and the judge i
 
 ## 13. Deployment on k3s
 
-The owner works daily with Docker, Kubernetes, Terraform and Helm: the deployment is expressed in those terms. Everything here is an outline to implement, not a finished chart. The chart, the Terraform of this stack and the service code live in `jrcligny/book-annotator` (placeholder, section 3.5), not in this repository. The cluster is a **single-node k3s on an OVHcloud VPS**.
+The owner works daily with Docker, Kubernetes, Terraform and Helm; the deployment is expressed in those terms. Everything here is an outline to implement, not a finished chart. The chart, the Flux manifests, the Terraform of this stack and the service code live in `jrcligny/book-annotator` (placeholder, section 3.5), not in this repository.
+
+The stack, as chosen by the owner:
+
+- one **OVH VPS** (VPS-1 or VPS-2, 4 to 8 GB of RAM, about 5 to 10 euros per month), existing OVH account and domains;
+- **single-node k3s**; PostgreSQL on the VPS (an OVH managed database is an alternative, section 13.5);
+- exposure only through a **Cloudflare Tunnel**, **no open port on the VPS**, with **Cloudflare Access** authentication mandatory in front of everything;
+- deployment by **Flux (GitOps)** from the service repository on GitHub;
+- development from an **iPad** (Safari and GitHub Codespaces), with no local cluster;
+- cost: the VPS, plus Cloudflare's free plan, plus Codespaces within the personal free allowance (section 13.10).
 
 ### 13.1 Workloads
 
-| Object | Kind | Notes |
-|---|---|---|
-| `annot-app` | Deployment, 1–2 replicas | Stateless. Mirror on `emptyDir`; a cold pod re-clones (small repository) and fetches objects on demand |
-| `annot-worker` | Deployment, 1 replica | Jobs use `SKIP LOCKED` and advisory locks, so it can scale to more |
-| `annot-migrate` | Helm pre-upgrade Job | Runs SQL migrations (section 13.6) |
-| `annot-reconcile` | CronJob, every 10 minutes | Section 10.6; also runs once at worker start |
-| `annot-snapshot` | CronJob, nightly | JSONL snapshot to object storage (section 15.2) |
-| `annot-matviews` | CronJob, hourly | `REFRESH MATERIALIZED VIEW CONCURRENTLY` |
-| Postgres | CloudNativePG `Cluster` | Section 13.5 |
+| Object | Kind | Replicas | Notes |
+|---|---|---|---|
+| `cloudflared` | Deployment | 2 (1 is acceptable) | The tunnel connector (section 13.3). All replicas use the same token and give availability across a pod restart, not load balancing |
+| `annot-app` | Deployment | 1 (2 is possible) | Stateless: UI, API, `/mcp`. Mirror on `emptyDir`; a cold pod re-clones (small repository) |
+| `annot-worker` | Deployment | 1 | The poll and the jobs (`SKIP LOCKED` and advisory locks, so it can scale) |
+| `annot-migrate` | Helm pre-upgrade Job | | Runs SQL migrations (section 13.6) |
+| `annot-snapshot` | CronJob, nightly | | JSONL snapshot to object storage (section 15.2) |
+| `annot-matviews` | CronJob, hourly | | `REFRESH MATERIALIZED VIEW CONCURRENTLY` |
+| Postgres | CloudNativePG `Cluster`, `instances: 1` | 1 | Section 13.5 |
+| CloudNativePG operator, Barman Cloud plugin, cert-manager | Deployments (cluster level) | 1 each | Section 13.5 explains why cert-manager stays for the backup plugin only |
+| Flux controllers | Deployments (`flux-system`) | 1 each | `source-controller`, `kustomize-controller`, `helm-controller`. The notification controller and its webhook receiver are **not installed** (nothing is exposed) |
 
-### 13.2 Helm chart outline
+There is no poll CronJob: the poll of section 10.3 runs inside `annot-worker`, on a timer, and also once at start-up.
+
+k3s is installed with its bundled **Traefik and ServiceLB disabled** (`--disable traefik --disable servicelb`; `metrics-server` can be disabled too to save memory unless `kubectl top` is wanted), so nothing in the cluster listens on a host port. Pods run non-root with a read-only root filesystem. Namespaces carry default-deny `NetworkPolicy` objects (k3s embeds a network policy controller): `annot-app` accepts ingress only from the `cloudflared` pods, Postgres only from `annot-app`, `annot-worker` and the CNPG operator.
+
+### 13.2 Repository layout, Flux and the Helm chart
+
+The layout is in section 3.5. Flux watches the `deploy/clusters/vps` path of the service repository, with a polling `interval` and a read-only deploy key.
+
+```bash
+# once, on the VPS (from the browser SSH terminal of section 13.3), with a short-lived GitHub token in the environment
+export GITHUB_TOKEN=…            # fine-grained, only for the bootstrap; discarded afterwards
+age-keygen -o age.agekey         # private key: copy to a password manager, then delete the file
+kubectl create namespace flux-system
+kubectl -n flux-system create secret generic sops-age --from-file=age.agekey=age.agekey
+flux bootstrap github --owner=jrcligny --repository=book-annotator --branch=main \
+  --path=deploy/clusters/vps --personal
+```
+
+`flux bootstrap` writes the Flux components and a `GitRepository` and `Kustomization` into `deploy/clusters/vps/flux-system/` and registers a read-only deploy key on the repository. Everything after that is a commit.
+
+```yaml
+# deploy/clusters/vps/infrastructure.yaml
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: { name: infrastructure, namespace: flux-system }
+spec:
+  interval: 10m
+  sourceRef: { kind: GitRepository, name: flux-system }
+  path: ./deploy/infrastructure          # CNPG operator + barman plugin, cert-manager (internal), cloudflared, namespaces
+  prune: true
+  wait: true
+  decryption: { provider: sops, secretRef: { name: sops-age } }
+---
+# deploy/clusters/vps/apps.yaml
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: { name: apps, namespace: flux-system }
+spec:
+  interval: 10m
+  dependsOn: [ { name: infrastructure } ]
+  sourceRef: { kind: GitRepository, name: flux-system }
+  path: ./deploy/apps/annot              # Cluster, ObjectStore, HelmRelease, encrypted Secrets
+  prune: true
+  decryption: { provider: sops, secretRef: { name: sops-age } }
+---
+# deploy/apps/annot/helmrelease.yaml
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: { name: annot, namespace: annot }
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: ./charts/annot
+      sourceRef: { kind: GitRepository, name: flux-system, namespace: flux-system }
+  valuesFrom: [ { kind: ConfigMap, name: annot-values } ]   # or inline `values:`
+```
 
 ```text
-# in jrcligny/book-annotator (placeholder)
 charts/annot/
-  Chart.yaml
-  values.yaml
+  Chart.yaml  values.yaml
   templates/
-    deployment-app.yaml  deployment-worker.yaml  service.yaml  ingress.yaml
-    job-migrate.yaml  cronjob-reconcile.yaml  cronjob-snapshot.yaml  cronjob-matviews.yaml
-    configmap.yaml  serviceaccount.yaml  networkpolicy.yaml  servicemonitor.yaml  pdb.yaml
+    deployment-app.yaml  deployment-worker.yaml  service.yaml
+    job-migrate.yaml  cronjob-snapshot.yaml  cronjob-matviews.yaml
+    configmap.yaml  serviceaccount.yaml  networkpolicy.yaml  pdb.yaml
 ```
+
+There is no `ingress.yaml`: the Service is `ClusterIP` and is reached only by `cloudflared`.
 
 ```yaml
 # values.yaml (outline)
-image: { repository: ghcr.io/jrcligny/book-annotator, tag: "" }  # tag = chart appVersion by default; placeholder
-app:    { replicas: 2, resources: { requests: { cpu: 100m, memory: 256Mi } } }
-worker: { replicas: 1 }
+image: { repository: ghcr.io/jrcligny/book-annotator, tag: "" }   # the release workflow commits the tag (section 3.5)
+app:    { replicas: 1, resources: { requests: { cpu: 50m, memory: 192Mi }, limits: { memory: 512Mi } } }
+worker: { replicas: 1, resources: { requests: { cpu: 50m, memory: 192Mi }, limits: { memory: 512Mi } } }
 config:
   repo: { owner: jrcligny, name: ai-generated-books, defaultBranch: main }
-  checkName: annotations
+  poll: { intervalSeconds: 300, fullFetchEvery: 12 }                # section 10.3
   thresholds: { fuzzyAccept: 0.75, searchWindow: 2000, renameSimilarity: 50, wQuote: 0.7, wContext: 0.3 }
-ingress:
-  className: traefik
-  host: annot.example.org
-  tls: { secretName: annot-tls, clusterIssuer: letsencrypt }
-github:                       # all values come from existing Secrets, never from values.yaml
-  appId: 0
-  existingSecret: annot-github      # keys: private-key.pem, webhook-secret, oauth-client-secret
-postgres:
-  existingSecret: annot-db-app      # created by CloudNativePG
-  host: annot-db-rw
+  access:                                                           # section 14.2; none of these is a secret
+    teamDomain: myteam.cloudflareaccess.com
+    audiences: { ui: "<aud tag of the UI application>", mcp: "<aud tag of the MCP application>" }
+  principals: { existingConfigMap: annot-principals }               # allowlist, section 14.3
+  mcp: { markResolvedPerHour: 50 }                                  # section 11.9
+github:
+  existingSecret: annot-books-deploy-key   # keys: id_ed25519, known_hosts (read-only deploy key, section 10.1)
+postgres: { existingSecret: annot-db-app, host: annot-db-rw }       # created by CloudNativePG
 snapshots: { schedule: "17 2 * * *", bucket: annot-snapshots, retentionDays: 365, existingSecret: annot-s3 }
-networkPolicy: { enabled: true }
+networkPolicy: { enabled: true, allowFrom: { namespace: cloudflared, podLabel: "app=cloudflared" } }
 ```
 
-The CloudNativePG operator, cert-manager and Traefik (bundled with k3s) are cluster-level: Traefik is already there; cert-manager and the operator are prerequisites, installed once (by the Terraform of section 13.8 if they are not already on the cluster). The Postgres `Cluster` is a separate manifest or Helm release (section 13.5), so that the database can outlive a chart release of the app.
+The CloudNativePG operator, the Barman Cloud plugin and cert-manager are cluster-level prerequisites under `deploy/infrastructure/`, installed by Flux before the app (`dependsOn`). The Postgres `Cluster` is a separate manifest, not part of the chart, so the database outlives a chart release (section 13.5).
 
-### 13.3 Ingress, TLS, VPS firewall, DNS and disk
+**Reconciliation intervals.** Flux polls the repository every 5 minutes (`GitRepository.spec.interval`) and re-applies every 10 minutes. After a push, `flux reconcile source git flux-system` from the SSH session forces it. There is no Flux webhook `Receiver`, for the same reason as section 10.3.
 
-The k3s node is an **OVHcloud VPS**.
+### 13.3 Exposure: Cloudflare Tunnel, Access, the firewall, DNS and disk
 
-- **Firewall.** At the OVHcloud network firewall (and, as defense in depth, on the VPS itself): allow **22** (SSH, preferably from known IPs), **80** and **443** only. Do not expose the Kubernetes API (6443), kubelet, NodePorts or Postgres to the internet. The k3s API stays on localhost or a private interface.
-- **Ingress and TLS.** k3s ships Traefik. An `Ingress` with `ingressClassName: traefik` and the cert-manager annotation `cert-manager.io/cluster-issuer` obtains a Let's Encrypt certificate. HTTP-01 works if port 80 is open on the VPS, which it must be; DNS-01 via the OVHcloud DNS API is an alternative. HTTP redirects to HTTPS.
-- **DNS.** An A record for the app host points at the VPS public IPv4 address (OVHcloud DNS, or any other DNS). Managed by the Terraform of section 13.8 when the zone is there.
-- **Disk.** `local-path` PVCs and `emptyDir` volumes live on the VPS disk, which is the failure domain of the database (section 13.5). Size the disk for the OS, k3s, container images, the Postgres PVC (5 GiB is a starting point), WAL not yet archived, the git mirror (`emptyDir`, this repository is small) and logs. **40–80 GiB** is a reasonable starting point for this workload; monitor and resize the VPS if the disk fills up.
-- Only ports 80 and 443 of the cluster are exposed through Traefik. Postgres has no `Ingress` and no `NodePort`.
-- Public paths: `/webhooks/github` (authenticated by HMAC) and `/auth/*`. Everything else needs a session (UI) or a bearer token (API). The reading view is not public: threads are private (section 14.1).
-- Traefik middlewares: rate limit, body size limit, security headers (HSTS, `X-Content-Type-Options`, a Content-Security-Policy suited to the reader), and optionally an IP allow-list on `/webhooks/github` from the `hooks` ranges of `https://api.github.com/meta`, refreshed by a CronJob. The allow-list is defense in depth: the HMAC check is the real control.
-- The server certificate does not need client-side pinning; GitHub validates it.
+**Firewall.** Default **deny all inbound**, IPv4 **and IPv6**, on the VPS itself (nftables or ufw): allow loopback and established connections, nothing else. Outbound stays open (or is restricted to what the outbound paragraph below lists). No port is open for HTTP, HTTPS, the Kubernetes API (6443), kubelet, NodePorts or Postgres. The OVH offer may include a network-level firewall; it is not assumed. If ufw is used on a k3s node, check that forwarding for the pod network is still allowed after enabling it, and test pod-to-pod and pod-to-internet traffic.
+
+**The tunnel.** A **remotely-managed** tunnel, one per environment. `cloudflared` runs as a **Deployment** in the `cloudflared` namespace. The tunnel token is a **Secret** (`cloudflared-token`, SOPS-encrypted in git, section 13.4), read through `secretKeyRef` into `TUNNEL_TOKEN`.
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: cloudflared, namespace: cloudflared }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: cloudflared } }
+  template:
+    metadata: { labels: { app: cloudflared } }
+    spec:
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:<pinned version>      # Renovate or a manual bump; --no-autoupdate
+          args: [ tunnel, --no-autoupdate, --metrics, "0.0.0.0:2000", run ]
+          env: [ { name: TUNNEL_TOKEN, valueFrom: { secretKeyRef: { name: cloudflared-token, key: token } } } ]
+          livenessProbe: { httpGet: { path: /ready, port: 2000 }, failureThreshold: 1, initialDelaySeconds: 10, periodSeconds: 10 }
+          resources: { requests: { memory: 32Mi }, limits: { memory: 128Mi } }
+          securityContext: { runAsNonRoot: true, readOnlyRootFilesystem: true, allowPrivilegeEscalation: false }
+```
+
+Published application routes (remotely managed, in the dashboard or in Terraform, section 13.8):
+
+| Hostname | Service | Access application |
+|---|---|---|
+| `annot.example.org` | `http://annot-app.annot.svc:8080` | `annot-ui` |
+| `mcp-annot.example.org` | `http://annot-app.annot.svc:8080` (path `/mcp`) | `annot-mcp` |
+| catch-all | `http_status:404` | |
+
+A locally-managed tunnel (a `config.yml` in a ConfigMap and a `credentials.json` Secret) is the alternative if the owner prefers the routes in git without Terraform; the Deployment then mounts both.
+
+**Access applications**, each with its own AUD tag:
+
+| Application | Policies | Purpose |
+|---|---|---|
+| `annot-ui` (`annot.example.org`) | *Allow* for the owner's email address(es), through the chosen identity provider (one-time PIN by email, or GitHub or Google as an identity provider). A 24-hour session | Humans: reading view, triage, API, CLI |
+| `annot-mcp` (`mcp-annot.example.org`) | *Service Auth* for the service tokens of section 14.4; *Allow* for the owner's email (to try the endpoint in a browser or an OAuth-capable client) | Grok and other MCP clients |
+| `annot-ci` (optional, `annot.example.org/api/v1/reconcile`) | *Service Auth* for the single token `gh-notify` | Section 10.7, option A |
+
+**Defense in depth.** Three independent checks stand between the internet and the app: Cloudflare Access at the edge; `cloudflared` itself, configured with **Protect with Access** on the routes (`originRequest.access: { required: true, teamName, audTag: [ … ] }`), so that it validates the JWT before forwarding; and the app, which validates the JWT again (section 14.2). A tunnel alone does not validate tokens ([Application token](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/)); the `NetworkPolicy` above ensures that nothing in the cluster other than `cloudflared` can reach `annot-app`, so a forged header from another pod is useless.
+
+**DNS: a constraint to know.** A Tunnel public hostname and an Access application both require the zone to be served by **Cloudflare DNS**. For a domain registered at OVH, that means changing the domain's name servers from OVH to Cloudflare for that zone (the registration stays at OVH), or using a **dedicated domain** for this project. The records for the two hostnames are proxied CNAMEs to `<tunnel id>.cfargotunnel.com`, created with the routes. This is a question to settle before the work starts (section 17, question 5).
+
+**SSH, without an open port (proposal).** SSH is the way to run `kubectl`, `flux` and `psql` on the node, since the Kubernetes API is not reachable from outside. Recommended: `sshd` listens on `127.0.0.1` only, and Cloudflare reaches it through a **second tunnel run as a host `systemd` service** (not the in-cluster one, so a broken k3s does not lock the owner out), published as an Access application of type SSH with a *browser-rendered terminal*, which works from Safari on the iPad ([Browser-rendered SSH](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/non-http/browser-rendering/)). Public-key or password-less login only (`PasswordAuthentication no`). Cloudflare documents the limits of that mode (for instance which policy actions it supports and how the Unix user is derived); check them at set-up time. Alternatives: Cloudflare's SSH with short-lived certificates (needs the Cloudflare One Client on the machine used, not practical on an iPad), or **restricting port 22 to a source IP**, which does not fit an iPad on a mobile network. Break-glass if the host tunnel is down: the OVH control panel's console or rescue mode. Order of operations at provisioning: harden over the initial public SSH, install the host tunnel, **check that the browser SSH works**, then bind `sshd` to localhost and enable the deny-all firewall. Do not close port 22 before the tunnel is verified.
+
+**Disk.** `local-path` PVCs and `emptyDir` volumes live on the VPS disk, which is the failure domain of the database (section 13.5). Size it for the OS, k3s, container images, the Postgres PVC (5 GiB is a starting point), WAL not yet archived, the git mirror and logs. **40 to 80 GiB** is a reasonable starting point for this workload.
+
+**Outbound traffic the node needs:** Cloudflare's tunnel edge (TCP and UDP 7844), `<team>.cloudflareaccess.com:443` (the JWKS of section 14.2), `github.com:22` (or `ssh.github.com:443`) for the mirror and for Flux, `ghcr.io:443`, the OVH object storage endpoint `:443`, and package mirrors and container registries for updates.
+
+Security headers (HSTS is set by Cloudflare, `X-Content-Type-Options`, a Content-Security-Policy suited to the reader) and request size limits are set by the app, since there is no ingress controller to do it. Rate limiting is a Cloudflare rule on the two hostnames.
 
 ### 13.4 Secrets
 
+**Default (proposal): SOPS with age, decrypted by Flux.** Flux's kustomize-controller decrypts SOPS-encrypted manifests natively (`decryption.provider: sops` and a `sops-age` Secret in the same namespace as the `Kustomization`, as in section 13.2; [Flux guide](https://fluxcd.io/flux/guides/mozilla-sops/)). Encrypted Secrets sit in the service repository, so that "everything is driven from the repository" is literally true and a rebuilt cluster only needs the one age private key.
+
+- `.sops.yaml` at the repository root holds the age **public** recipient and `encrypted_regex: ^(data|stringData)$`, so that only the values are encrypted and the diffs stay readable.
+- Encryption needs only the **public** key, so Codespaces on the iPad can create and edit secrets without holding a decryption key. The private key lives in the cluster (`sops-age`) and in the owner's password manager. Losing it means re-creating the secrets, not losing data.
+- Compared with the alternatives: Sealed Secrets needs a cluster-side controller and a `kubeseal` step against the live cluster, which a no-API-access iPad workflow does not have; External Secrets needs a store to call, which this stack does not otherwise have. Both stay compatible with the chart, which references Secrets by name only (`existingSecret`).
+
 | Secret | Holder | Notes |
 |---|---|---|
-| GitHub App private key (PEM) | `annot-github` | A GitHub App can hold several keys: add the new one, deploy, delete the old one |
-| Webhook secret | `annot-github` | The service accepts a list of two secrets during a rotation window |
-| OAuth client secret | `annot-github` | The App's client secret (section 14.1) |
-| Session secret, API token pepper | `annot-app` | Rotating the pepper invalidates API tokens |
+| Cloudflare tunnel token | `cloudflared-token` (ns `cloudflared`) | Rotate by rolling the tunnel secret in Cloudflare and committing the new token |
+| Read-only deploy key and `known_hosts` for the books repository | `annot-books-deploy-key` | Section 10.1 |
+| Flux's deploy key for the service repository | `flux-system` (created by bootstrap) | Read-only |
 | Database credentials | `annot-db-app` | Created and rotated by CloudNativePG |
-| Object storage credentials | `annot-s3` | Scoped to the two buckets or prefixes |
+| Object storage credentials | `annot-s3` and the Barman `ObjectStore` secret | Scoped to the backup and snapshot buckets |
+| Image pull secret, only if the GHCR package is private | `ghcr-pull` | A token with package read access only |
 
-Secrets are plain Kubernetes Secrets referenced **by name** (`existingSecret`); the chart never carries a value and does not depend on how the Secret objects are created. Compatible ways to provision them, **none of which is chosen here**:
+Not secrets in the cluster: the Access **service-token secrets** (they live with the MCP client and with the CI of section 10.7; the cluster only sees the JWT and the client id), the Access team domain and AUD tags (public identifiers), and the principal allowlist (a ConfigMap).
 
-- **SOPS** with age, for example in the Terraform of the service repository;
-- **Sealed Secrets**;
-- the **External Secrets Operator**, pulling from a vault or a cloud secret store.
+Pods run non-root with a read-only root filesystem, and secrets are mounted as files, not environment variables, where the software allows it (the tunnel token is the documented exception).
 
-Pods run non-root with a read-only root filesystem, and secrets are mounted as files, not environment variables, where the library allows.
-
-### 13.5 Postgres
+### 13.5 Postgres, memory budget and the managed alternative
 
 **Decision: a single instance**, on the existing single-node k3s cluster. High availability inside the cluster is not a goal: a node loss takes the instance with it, and recovery is from object storage (section 15.3).
 
-Still recommended: a **CloudNativePG** `Cluster` with `instances: 1`, not a hand-rolled `StatefulSet`. On a single node the operator adds no extra replica, but it does give continuous WAL archiving, point-in-time recovery, managed credentials and a documented restore path. A `StatefulSet` plus a nightly `pg_dump` is simpler to read, but the RPO becomes the dump interval (hours) and there is no PITR; that is not worth the saving, even though the database is no longer a merge gate.
+Still recommended: a **CloudNativePG** `Cluster` with `instances: 1`, not a hand-rolled `StatefulSet`. On a single node the operator adds no extra replica, but it does give continuous WAL archiving, point-in-time recovery, managed credentials and a documented restore path. A `StatefulSet` plus a nightly `pg_dump` is simpler to read, but the RPO becomes the dump interval (hours) and there is no PITR. That is still not worth the saving on an 8 GB VPS; on a 4 GB VPS the saving matters (see the budget below).
 
 ```yaml
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
-metadata: { name: annot-db }
+metadata: { name: annot-db, namespace: annot }
 spec:
   instances: 1
   postgresql:
     parameters:
       archive_timeout: "60s"          # bounds RPO; see below
+      shared_buffers: "128MB"         # small on purpose, section 13.5 budget
+      max_connections: "50"
+  resources: { requests: { memory: 384Mi }, limits: { memory: 768Mi } }
   storage: { size: 5Gi, storageClass: local-path }    # k3s default; durability is the node's disk, hence section 15
   bootstrap: { initdb: { database: annot, owner: annot } }
   plugins:
@@ -1137,21 +1732,53 @@ spec:
 ---
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
-metadata: { name: annot-daily }
+metadata: { name: annot-daily, namespace: annot }
 spec: { schedule: "0 0 3 * * *", cluster: { name: annot-db }, method: plugin,
         pluginConfiguration: { name: barman-cloud.cloudnative-pg.io } }
 ```
 
-Backups go through the **Barman Cloud plugin** (an `ObjectStore` resource with the bucket, credentials and retention, for example 30 days). The in-tree `barmanObjectStore` of CloudNativePG is deprecated and removed in recent versions, so a new installation must use the plugin; the plugin needs cert-manager, which the ingress needs anyway, and has its own compatibility matrix with the operator version, to check at install time. The object store is any S3-compatible endpoint (section 15.2).
+Backups go through the **Barman Cloud plugin** (an `ObjectStore` resource with the bucket, credentials and retention, for example 30 days). The in-tree `barmanObjectStore` of CloudNativePG is deprecated and removed in recent versions, so a new installation uses the plugin. **The plugin requires cert-manager** (its installation guide lists it as a requirement, and the chart creates a self-signed `Issuer` and two `Certificate` objects for the mutual TLS between the operator and the plugin; it also requires a recent CloudNativePG, 1.30 or newer in the version of the guide read for this spec, so check the compatibility matrix at install time).
 
-**RPO and RTO** (single instance, `local-path`):
+This is a tension with the decision to drop certificate management: cert-manager is **kept as an internal dependency of the backup plugin only**. There is no ACME `ClusterIssuer`, no Let's Encrypt, no HTTP-01, no port 80 or 443, and nothing public depends on it. Its cost is about three small pods (section 13.5 budget). If that memory matters (VPS with 4 GB), the alternative is to **not use the plugin**: a nightly `pg_dump` CronJob to object storage (a JSONL snapshot already exists, section 15.2), at the price of an RPO of hours and no point-in-time recovery. This is a recorded choice, not a default: **8 GB, plugin and cert-manager; 4 GB, `pg_dump`** (section 17, question 3).
+
+**Rough memory budget** on the VPS. These are **estimates** from typical idle figures and from sizing guidance in the k3s and CloudNativePG documentation (K3s documents about 1.6 GB for a server running a workload, and the CloudNativePG operator has been observed at several hundred MB even with no database); they must be measured with `kubectl top` after the first install and the table updated.
+
+| Component | Estimate |
+|---|---|
+| Operating system, `sshd`, host `cloudflared` for SSH | 0.2 to 0.3 GB |
+| k3s (server and agent in one process; Traefik, ServiceLB disabled) | 0.6 to 0.9 GB |
+| Flux (source, kustomize, helm controllers) | 0.15 to 0.3 GB |
+| CloudNativePG operator | 0.15 to 0.4 GB (give it a request near 256 Mi and a limit of 512 Mi to 1 Gi) |
+| cert-manager (three pods) and the Barman plugin | 0.15 to 0.25 GB |
+| PostgreSQL (`shared_buffers` 128 MB) | 0.3 to 0.6 GB |
+| `cloudflared`, two replicas | 0.05 to 0.1 GB |
+| `annot-app` and `annot-worker` (Node, git, the reader's renderer) | 0.3 to 0.6 GB |
+| **Total** | **about 1.9 to 3.5 GB** |
+
+Reading it: on **4 GB**, the stack fits but leaves little room for the page cache, image pulls and a Flux or Helm spike; it is workable only with the trims above (one `cloudflared`, one app replica, no cert-manager and plugin, metrics-server off) and is not recommended as a first choice. On **8 GB**, it has comfortable headroom. **Recommendation (proposal): the 8 GB offer.** Whichever the label (OVH has renamed and re-sized its VPS ranges; at the time of writing, third-party catalogues list a VPS-1 with 4 vCPU and 8 GB at about 6.5 euros per month before VAT in one range and 2 vCPU and 4 GB at about 4.5 euros in another, and a VPS-2 at about 8.5 to 10 euros with 8 to 12 GB), choose by RAM and disk (at least 75 GB), not by name, and check OVH's current catalogue before ordering (section 17, question 4).
+
+**Alternative: OVH managed PostgreSQL.**
+
+| | In-cluster CloudNativePG (default) | OVH managed database |
+|---|---|---|
+| Cost | Included in the VPS | Billed separately; to be priced, and likely above the 5 to 10 euro target on its own |
+| Memory on the VPS | Postgres, operator, plugin, cert-manager: roughly 0.6 to 1.2 GB | None: the 4 GB VPS becomes comfortable |
+| Backups and PITR | You configure and test them (Barman plugin, object storage) | Provided by the service, with its own retention rules |
+| Failure domain | The VPS disk and node | Separate from the VPS |
+| Network | Cluster-internal | A network endpoint reached **outbound** from the VPS, over TLS and with an IP allow-list or a private network if the offers support it. No inbound port on the VPS either way |
+| Compatibility | Full control | The spec needs only standard features (triggers, `plpgsql`, generated columns, advisory locks, `SKIP LOCKED`, roles and privileges); confirm role creation and `REVOKE` on `events` with the service |
+| Operations | Upgrades of the operator and Postgres are yours | Managed upgrades and maintenance windows |
+
+The chart supports both: `postgres.host` and `postgres.existingSecret` point at either. Choosing the managed database removes the `Cluster`, the operator, the plugin and cert-manager from `deploy/infrastructure/`.
+
+**RPO and RTO** (single in-cluster instance, `local-path`):
 
 | | Expectation |
 |---|---|
-| RPO | Minutes: `archive_timeout` (60 seconds above) plus the time to upload the WAL to object storage. A crash or node loss can lose only the WAL not yet archived. Set and alert on WAL archiving (section 13.7). |
-| RTO | Tens of minutes: provision a new `Cluster` from the object store, wait until it is ready, point the app at it, and let reconciliation catch up (section 15.3). The database is expected to stay small. |
+| RPO | Minutes: `archive_timeout` (60 seconds above) plus the time to upload the WAL to object storage. A crash or node loss can lose only the WAL not yet archived. Set and alert on WAL archiving (section 13.7). With the `pg_dump` alternative: up to the dump interval |
+| RTO | Tens of minutes: rebuild the VPS (or restore it from an OVH backup), let Flux recreate the cluster state from the repository, restore the database from object storage, and let the poll catch up (section 15.3) |
 
-During that window the service is down. **Merges on the books repository are not blocked**; they simply land without being re-anchored until recovery. A short Postgres restart (upgrade, node reboot) is the same situation, just shorter. After restore, the reconciliation job compares `processed_sha` with the default-branch tip, runs `advance_default`, and the triage queue holds every annotation that needs a decision for commits that landed in the meantime (section 10.4, section 15.3). Looking at that queue is part of closing the incident.
+During that window the service is down. **Merges on the books repository are not blocked**; they simply land without being re-anchored until recovery. After restore, the poll compares `processed_sha` with the default-branch tip, runs `advance_default`, and the triage queue holds every annotation that needs a decision for commits that landed in the meantime (section 10.5, section 15.3). Looking at that queue is part of closing the incident.
 
 The application role `annot_app` has no `UPDATE`, `DELETE` or `TRUNCATE` on `events` (section 4.2). Migrations run with a separate owner role.
 
@@ -1162,89 +1789,186 @@ The application role `annot_app` has no `UPDATE`, `DELETE` or `TRUNCATE` on `eve
 
 ### 13.7 Observability and alerts
 
-`/healthz` (process alive), `/readyz` (database reachable, mirror usable), Prometheus metrics (`/metrics`, behind the cluster network), structured logs with the delivery id and job id.
+`/healthz` (process alive), `/readyz` (database reachable, mirror usable), Prometheus metrics (`/metrics`), structured logs with the principal id and job id. These three endpoints are **not published through the tunnel**; they are reachable inside the cluster only. With no Prometheus on a small node, the alerts below can start as a daily summary the worker posts to the app, and as Cloudflare's own notifications.
 
 | Alert | Condition |
 |---|---|
-| Failed webhook deliveries | Reconciliation found failed deliveries for more than 10 minutes |
+| No successful poll | Last successful poll older than 1 hour |
 | Job backlog | Oldest queued job older than 5 minutes |
-| Processed SHA lag | `processed_sha` behind the default-branch tip for more than 5 minutes |
-| Disk | VPS disk above 80 % full |
+| Processed SHA lag | `processed_sha` behind the default-branch tip for more than 15 minutes (three poll intervals) |
+| Tunnel | `cloudflared` reports no connection to the edge, or both replicas down |
+| Access validation | A spike of `401` from JWT validation failures (a policy or AUD misconfiguration, or probing) |
+| Flux | A `Kustomization` or `HelmRelease` not ready for more than 30 minutes |
+| Service token expiry | A service token expires within 14 days (Cloudflare has an *Expiring Access Service Token* notification) |
+| Memory and disk | Node memory available below 10 %, or VPS disk above 80 % full |
 | Backups | Last successful base backup older than 36 hours; last snapshot older than 36 hours; WAL archiving failing |
-| Certificate | Expiry within 14 days |
 
 ### 13.8 Terraform
 
-The Terraform of **this annotation stack** lives in `jrcligny/book-annotator` (placeholder, section 3.5), next to the Helm chart. It does not take over the Terraform of the k3s cluster, which stays where it already is.
+The Terraform of **this annotation stack** lives in `jrcligny/book-annotator` (placeholder, section 3.5), under `infra/terraform/`. It is **optional**: for one application, a one-time set-up in the Cloudflare dashboard is enough, provided the resulting values are written down in this repository. Terraform is worth its weight if the owner wants the routes, the Access applications and the policies reviewed in pull requests, which is consistent with "everything driven from a repository".
 
-In the service repository:
-
-| Resource | Notes |
+| Resource (provider) | Notes |
 |---|---|
-| Namespace | For the app, the worker and the database |
-| Kubernetes Secret *references* | The Terraform (or a sidecar tool) creates or points at Secrets by name; it does not need to be SOPS, Sealed Secrets or ESO in particular (section 13.4) |
-| cert-manager `Certificate` or `ClusterIssuer` | For the app's ingress host (section 13.3) |
-| `helm_release` of the `annot` chart | The app and worker |
-| CloudNativePG `Cluster`, Barman `ObjectStore`, `ScheduledBackup` | Separate from the app release, so the database can outlive it (section 13.5) |
-| Prerequisites, if missing | cert-manager, the CloudNativePG operator, the Barman Cloud plugin. Skip any that the cluster already has |
-| DNS A record for the app host | Points at the OVHcloud VPS public IP (section 13.3) |
-| S3-compatible buckets (or references to existing ones) | Backup bucket and snapshot bucket, ideally in different failure domains (section 15.2). OVHcloud Object Storage is the natural backup target, not a formal decision |
+| Cloudflare tunnel, its configuration (published routes with `originRequest.access`), the two DNS CNAMEs (Cloudflare) | Section 13.3 |
+| Access applications `annot-ui`, `annot-mcp`, optional `annot-ci`, and their policies (Cloudflare) | Section 13.3; the AUD tags are outputs to copy into the Helm values |
+| Access service tokens, with a **finite duration** (Cloudflare) | The client secret appears in state and is shown once: keep the state in a private, encrypted bucket, or create the tokens in the dashboard and only reference them |
+| SSH tunnel and Access application for browser-rendered SSH (Cloudflare) | Section 13.3 |
+| Object storage buckets and a scoped user (OVH) | Backup bucket and snapshot bucket, ideally in different failure domains (section 15.2) |
 
-Creating the GitHub App itself is manual (or the App manifest flow): it is a one-off. The App is installed on `ai-generated-books`; its credentials are stored as Secrets in the cluster, not in either git repository.
+Not in Terraform: the cluster resources (Flux owns them), and the OVH VPS itself, which is ordered by hand. Flux and Terraform do not both manage the same Kubernetes object. The Terraform state lives in the S3-compatible bucket (an S3 backend), and the Cloudflare API token (permissions limited to Access, Tunnel and DNS on the one zone) is a Codespaces or GitHub Actions secret, never in the repository.
+
+### 13.9 Development from an iPad: Codespaces and a devcontainer
+
+There is no local cluster and no Docker on the iPad. Development happens in **GitHub Codespaces** opened in Safari; the previews and tests need only Node and Postgres.
+
+```json
+{
+  "name": "book-annotator",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "dev",
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    "ghcr.io/devcontainers/features/kubectl-helm-minikube:1": { "minikube": "none" },
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "postCreateCommand": "bash .devcontainer/install-tools.sh && npm ci",
+  "forwardPorts": [3000],
+  "portsAttributes": { "3000": { "label": "annot preview", "visibility": "private" } },
+  "containerEnv": { "DATABASE_URL": "postgres://annot:annot@db:5432/annot", "AUTH_MODE": "dev" }
+}
+```
+
+`docker-compose.yml` defines the `dev` service (the devcontainer) and a `db` service (`postgres:16`, a named volume). `install-tools.sh` installs the tools that no feature provides: the `flux` CLI (the project's install script), `sops` and `age` (release binaries), `psql` (the `postgresql-client` package) and `kubeconform` to validate manifests. Contents: Node ≥ 22.18, `kubectl`, `helm`, `flux`, `sops`, `age`, `psql`, `gh`.
+
+Rules of the workflow:
+
+- **Preview.** `npm run dev` listens on port 3000; Codespaces forwards it as a private `https://<codespace>-3000.app.github.dev` URL that Safari opens in another tab (the forwarded URL is reachable only by the signed-in owner when the port is private). Data comes from the local Postgres container, seeded from `example.jsonl` and a fixture book.
+- **Authentication in development.** Production has Access in front of it; the preview does not. `AUTH_MODE=dev` makes the app accept a fixed development identity, **only** when `NODE_ENV` is not `production` **and** it listens on loopback or the Codespaces forward. The production image refuses to start without `access.teamDomain` and the audiences, and the chart never sets `AUTH_MODE`. A test asserts both.
+- **No cluster access from the iPad.** The Kubernetes API is not reachable from outside. A change reaches the cluster **only by a commit**: push, GitHub Actions builds the image and validates the manifests (`kubeconform`, `helm template`, `flux build` where possible), the release workflow commits the new tag, Flux applies it within its interval. To look at the cluster, open the browser SSH terminal (section 13.3) and use `kubectl` and `flux get` there.
+- **Secrets.** `sops --encrypt` works in Codespaces with the public key from `.sops.yaml`; the private key never enters a codespace.
+- **Tests that need a database** run against the compose Postgres; the schema check and the example validation (section 16) run in CI with no cluster.
+- **Cost control.** Stop or let the codespace time out when idle; keep prebuilds off unless the allowance allows (section 13.10).
+
+### 13.10 Cost
+
+| Item | Cost | Source of the figure |
+|---|---|---|
+| OVH VPS | About 5 to 10 euros per month (the owner's range; third-party catalogues list roughly 4.5 to 10 euros before VAT, section 13.5) | Owner, to be confirmed on OVH's catalogue |
+| Cloudflare Tunnel and Cloudflare Access | Free plan (Access's free tier has a seat limit, which one or two people do not approach; confirm the current limit) | Cloudflare |
+| GitHub Codespaces | Within the personal free monthly allowance of core hours and storage, as long as the codespace is stopped when idle | GitHub; confirm the current allowance |
+| GitHub Actions, GHCR, GitHub Packages | Within the free allowances for a small private repository; the images are small | GitHub; confirm |
+| OVH Object Storage (backups and snapshots) | Small: a few GB at most | OVH, to be priced |
+| Domain | Existing, but see the DNS constraint of section 13.3 | |
+| OVH managed database (alternative) | Extra, not included in the 5 to 10 euros | OVH, to be priced |
 
 ## 14. Authentication and identity
 
-### 14.1 Human annotators
+There is **one** way in: Cloudflare Access. It authenticates humans (through an identity provider) and machines (through service tokens) before a request reaches the tunnel. The service trusts nothing it has not verified itself: it validates the Access JWT on every request. There is no GitHub OAuth, no password, no session table and no login page in the service.
 
-- **Sign-in.** GitHub OAuth through the same GitHub App ("user authorization"): authorization code flow with `state` and PKCE, callback at `/auth/callback`. The user token is used once to read the user's identity (`GET /user`) and is then discarded: the service has no use for the user's repositories.
-- **Authorization.** Access is restricted to the **repository's collaborators**. After sign-in, the service asks GitHub for the user's permission on the repository (`GET /repos/{owner}/{repo}/collaborators/{login}/permission` with the installation token; if that call needs more than the App's permissions, the fallback is the `permissions` field of `GET /repos/{owner}/{repo}` with the user's own token at sign-in, to verify at implementation).
-  - Role `write`, `maintain` or `admin`: may create, comment, change status, triage, resolve, reopen, and stage decisions on pull requests.
-  - Role `read` or `triage`: may read, nothing else. (The repository is public, but threads are not.)
-  - Anyone else: no access.
-  The role is cached for five minutes. Mutations check the cached role, so removing a collaborator takes effect within five minutes.
-- **Sessions.** Server-side, in Postgres. Cookie `__Host-annot`, `HttpOnly`, `Secure`, `SameSite=Lax`; 8 hours idle, 7 days absolute. State-changing requests carry a CSRF token. Logout deletes the row.
-- **CLI.** `annot login` uses the OAuth device flow and stores a personal token that acts as the human.
+### 14.1 Cloudflare Access in front of everything
 
-### 14.2 Actor identity in events
+- **Applications.** `annot-ui` for the UI and the API, `annot-mcp` for the MCP endpoint, and optionally `annot-ci` for the CI notifier (section 13.3). Each has its own policy and its own **AUD tag**, so a token issued for one application is not valid for another.
+- **Humans.** An *Allow* policy for the owner's email address or addresses, through the identity provider chosen at set-up (section 17, question 10). After authentication Access sets its own session cookie on the hostname and sends the application token to the origin as the `Cf-Access-Jwt-Assertion` request header.
+- **Machines.** *Service Auth* policies for service tokens (section 14.4). A service token has no human identity.
+- **Defense in depth.** The service additionally keeps its own allowlist of identities (section 14.3). A mistake in an Access policy (a widened *Allow*) therefore does not let anyone in: an authenticated but unknown identity gets `403`.
+- **CSRF.** The browser sends Access's session cookie automatically, so a state-changing request is accepted only if its `Origin` (or `Sec-Fetch-Site`) says same-origin **and** it carries a custom header (`X-Annot-Request: 1`) that a cross-site form cannot set. Pure API clients that authenticate with service-token headers are not affected.
+- **CLI.** `annot` authenticates as the owner through `cloudflared access login` for the UI/API hostname (to verify at implementation: the CLI then sends the application token in the header Access accepts for command-line clients), or with a personal service token for scripts.
+- **No bypass.** No path is exempt from Access in the default configuration. The only documented exception is the optional webhook path of section 10.7, option B, which is a conscious decision of the owner.
 
-The service sets `actor` from the authenticated principal and ignores any `actor` sent by a client.
+### 14.2 Validating the Access JWT
 
-| Principal | `actor` |
-|---|---|
-| Human session or personal CLI token | `{kind: human, id: <GitHub login>}`; `events.actor_user_id` holds the numeric GitHub id, so a renamed login stays traceable |
-| AI API token | `{kind: ai, id: <token name>, model: <model declared by the token or request>}`; the model must be on the token's allow-list |
-| The service itself (workers, webhooks) | `{kind: service, id: annotation-service}` |
+Every request is rejected with `401` unless this succeeds. Checking that the header exists is **not** validation, and a tunnel alone does not validate anything ([Application token](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/), [Validate JWTs](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)).
 
-### 14.3 Machine tokens
+1. Read `Cf-Access-Jwt-Assertion`. Never use the `CF_Authorization` cookie as an alternative, and never read an identity from a plain header such as an email header: a header that Access did not sign proves nothing.
+2. Decode the header. `alg` must be `RS256` (reject `none` and every HMAC algorithm). `kid` must be a key in the team's JWKS, fetched from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`.
+3. **JWKS cache.** Cache the key set (for instance one hour). On an unknown `kid`, refetch once, at most once per minute, then fail. Cloudflare rotates the signing key every six weeks and keeps the previous key valid for seven days, so every key in the set is acceptable.
+4. Verify the signature, then the claims: `iss` equals `https://<team>.cloudflareaccess.com` exactly; `aud` contains the AUD tag expected **for the route** (below); `exp` and `nbf` hold, with at most 60 seconds of clock skew; `type` is `app` (an `org` token is refused).
+5. **Classify the principal** from the claims, not from anything else: with `email` and a non-empty `sub`, it is a **human** (identity-based authentication); with `common_name` and an empty `sub`, it is a **service token** whose client id is `common_name`; anything else is refused.
+6. **Route classes.** The hostname decides which AUD is expected: `annot.example.org` expects the UI audience, `mcp-annot.example.org` the MCP audience, and `/api/v1/reconcile` also accepts the CI audience (service token `gh-notify` only). A token whose `aud` belongs to another application is `401` even if the signature is valid. The `Host` header must match a known hostname.
+7. Libraries: a maintained JOSE library (for example `jose`, with a remote JWKS and cooldown) rather than hand-written code. Unit tests use a generated key pair and must show each rejection: missing header, bad signature, `alg: none`, wrong `iss`, wrong `aud`, expired, not yet valid, `org` token, unknown `kid`.
+8. `cloudflared` also validates the token (**Protect with Access**, section 13.3). That is a second check, not a replacement.
 
-API tokens are random, prefixed (`annot_`), shown once, stored as a SHA-256 hash with the pepper, and have an owner, scopes, an optional expiry and a last-used time.
+A failure returns `401 {code}` and increments a metric. Logs carry the failure reason, `kid` and `aud`, never the token.
 
-| Token kind | Scopes |
-|---|---|
-| `ai` | Create annotations (AI reviewer), comment, post batch results. Cannot resolve, reopen, triage or stage decisions |
-| `export` | Read-only export |
-| personal (`human`) | Everything the owner's role allows |
+### 14.3 From identity to actor: a configuration allowlist
 
-### 14.4 Authorization matrix
+The service sets `actor` and `on_behalf_of` from the validated principal and **ignores** any `actor` or `on_behalf_of` sent by a client. There is no user table: the mapping is configuration (a ConfigMap in the service repository, applied by Flux, section 13.2), so a change is a reviewed commit.
 
-| Operation | Human ≥ write | Human read | `ai` token | `export` token | Service |
-|---|---|---|---|---|---|
-| Read annotations, view | ✓ | ✓ | ✓ | ✗ | ✓ |
-| Export | ✓ | ✗ | ✗ | ✓ | ✓ |
-| `created`, `commented` | ✓ | ✗ | ✓ | ✗ | ✗ |
-| `status_changed` | ✓ | ✗ | ✓ (batch only) | ✗ | ✓ (batch start) |
-| `resolved`, `reopened`, `triaged`, staging | ✓ | ✗ | ✗ | ✗ | ✗ |
-| `reanchored` | ✓ (`manual`) | ✗ | ✗ | ✗ | ✓ |
-| Run reconcile | ✓ | ✗ | ✗ | ✗ | ✓ |
+```yaml
+# annot-principals (ConfigMap, not a secret)
+humans:                                  # keyed by the email in the Access JWT (lower-case)
+  - email: owner@example.org
+    actor: { kind: human, id: jrcligny } # id = GitHub login, as in the events
+    role: reviewer                       # reviewer | viewer
+    mcp_role: ai-writer                  # role of this person's own MCP sessions, if any (below)
+service_tokens:                          # keyed by the client id, the JWT's common_name
+  - client_id: "<id>.access"
+    name: grok-writer
+    role: ai-writer                      # ai-reader | ai-judge | ai-writer | notifier
+    on_behalf_of: jrcligny               # the human accountable for this token
+    model: "<model id recorded in actor.model>"
+  - client_id: "<id>.access"
+    name: grok-judge
+    role: ai-judge
+    on_behalf_of: jrcligny
+    model: "<model id>"
+  - client_id: "<id>.access"
+    name: gh-notify
+    role: notifier
+```
 
-### 14.5 Hardening for an internet-facing service
+| Principal | `actor` | `on_behalf_of` | `events.principal` |
+|---|---|---|---|
+| Human on the UI/API hostname | `{kind: human, id: <actor id>}` | absent | the email |
+| Service token on the MCP hostname | `{kind: ai, id: <name>, model: <model>}` | `{kind: human, id: <on_behalf_of>}` from the entry | `service-token:<client id>` |
+| A human on the **MCP** hostname (Managed OAuth: Grok or another client acting for the person) | `{kind: ai, id: mcp:<person's actor id>, model: <configured or "unknown">}` | `{kind: human, id: <person's actor id>}` | the email |
+| The service itself (workers) | `{kind: service, id: annotation-service}` | absent | none |
+| `gh-notify` | no event: it can only start `advance_default` | | |
 
-- Only HTTPS is served; `/webhooks/github` accepts only validly signed bodies; all other routes require authentication.
-- Rate limits at Traefik and in the app (authentication endpoints, API).
-- No user-supplied URL is ever fetched (no SSRF surface): the only outbound targets are `github.com`, `api.github.com` and the object storage.
-- Chapter HTML comes from `render()` of repository Markdown. In app mode the renderer must not emit raw HTML from Markdown, and a Content-Security-Policy applies (section 16.3).
-- NetworkPolicies: the app and worker may reach Postgres, GitHub and object storage; nothing else reaches Postgres.
-- Logs never contain tokens, cookies, signatures or private keys.
+Rules:
+
+- **Everything that arrives on the MCP hostname is an AI action**, even when a human authenticated, because a person using a browser has the UI hostname. The human's email then becomes `on_behalf_of`.
+- `on_behalf_of` is **required on every event whose actor is an AI** and **forbidden otherwise** (the schema enforces it).
+- The service token is not tied to a person by Cloudflare. "Whose token it is" is the `on_behalf_of` entry of the configuration. It must name a person present in `humans`.
+- The key is the **email**, not `sub`: `sub` changes if the person is removed and re-added to the Cloudflare organization. The `sub` is kept in logs for audit only.
+- An identity that validates but is not in the allowlist gets `403`. A role that does not allow the operation gets `403`.
+
+### 14.4 Machine principals: service tokens for MCP and CI
+
+- One service token **per role** (`grok-writer`, `grok-judge`, `grok-reader`, `gh-notify`): a leaked token reveals only its role. Policies attach each token to its own application: the CI token is not valid on the MCP application, the MCP tokens are not valid on the UI application.
+- Tokens are created with a **finite duration** and rotated before expiry. Cloudflare can send an *Expiring Access Service Token* notification and warns when a secret-scanning partner reports a leaked token; both are enabled. A leaked token is **disabled** in Cloudflare (revoking sessions alone does not prevent new ones while the token is valid; [Service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)). If a rotation changes the client id, the allowlist entry is updated in the same commit.
+- Secrets: the client id and secret belong to the client (Grok's MCP configuration; the GitHub repository secrets of the notifier), not to the cluster.
+- For a hosted MCP client the secret passes through the provider's infrastructure: use a dedicated token, the lowest role that works (`ai-reader` is enough to try the server), and a short duration.
+- Per-principal limits in the app: requests per minute, and `mark_resolved` per hour (section 11.9).
+
+### 14.5 Authorization matrix
+
+| Operation | Human `reviewer` | Human `viewer` | `ai-reader` | `ai-judge` | `ai-writer` | `notifier` | Service |
+|---|---|---|---|---|---|---|---|
+| Read annotations, passages, view | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ |
+| Export (`export.jsonl`, `export_jsonl`) | ✓ | ✗ | ✓ | ✓ | ✓ | ✗ | ✓ |
+| `created` | ✓ | ✗ | ✗ (not exposed in v1) | ✗ | ✗ | ✗ | ✗ |
+| `commented`, with or without `verdict` | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ | ✓ (scope-guard notes) |
+| `status_changed` | ✓ | ✗ | ✗ | ✗ | ✓ (through `start_batch` only) | ✗ | ✓ (batch start) |
+| `resolved` | ✓ (any type, any default-branch SHA) | ✗ | ✗ | ✗ | ✓ **only** `fixed`, passage scope, verified (section 11.9) | ✗ | ✗ |
+| `reopened` | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| `triaged` | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| `reanchored` | ✓ (`manual`) | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ |
+| Build a batch | ✓ | ✗ | ✗ | ✗ | ✓ | ✗ | ✓ |
+| Run reconcile | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✓ |
+
+### 14.6 Hardening
+
+- **No public listener.** The VPS has no open port; the only way in is the tunnel, and both `cloudflared` and the app validate the Access JWT. The `Host` header must match a known hostname; `X-Forwarded-*` headers are not used for any decision.
+- **No webhook endpoint** in the default configuration, hence no HMAC secret and no signature code path to attack. The optional one of section 10.7 B is isolated in its own Deployment.
+- Rate limits: Cloudflare rules on the hostnames, and per-principal limits in the app (the AI write paths especially).
+- **The AI side is untrusted input.** Annotation bodies, quotes and book text reach the model through MCP and can contain instructions. Tool results are data, the prompt says so (section 11.2), the server enforces permissions regardless of what the model asks, and the model never holds a credential that outranks its role. The write tools validate every argument and re-check state in the transaction.
+- No user-supplied URL is ever fetched (no SSRF surface): the only outbound targets are `github.com` (git over SSH), the team domain (JWKS), and the object storage.
+- Chapter HTML comes from `render()` of repository Markdown. In app mode the renderer must not emit raw HTML from Markdown, and a Content-Security-Policy applies (section 16.3). The `html` format of `get_passage` is sanitized the same way.
+- NetworkPolicies: only `cloudflared` reaches `annot-app`; the app and worker may reach Postgres, GitHub, the team domain and object storage; nothing else reaches Postgres.
+- Logs never contain tokens, JWTs, client secrets or private keys. The email in `events.principal` is not exported and not returned by MCP.
+- If Cloudflare Access or the tunnel is unavailable, the service is **unreachable**, and that is acceptable. Polling continues (section 10.5). No emergency bypass is provided.
 
 ## 15. Backups, export and archive
 
@@ -1257,16 +1981,16 @@ GET /api/v1/export.jsonl?book=<id>&chapter=<piece-id>&status=open&anchor_state=e
 annot export [--book …] [--chapter …] [--status …] [--anchor-state …] [--triage …] [--category …] [--out file]
 ```
 
-Filters apply to the **annotation**, by its projection at the time of the export, and the export contains **all events** of the matching annotations, so a consumer can replay them. Without filters it exports everything. Exports for the AI loop use `status=open`, `anchor_state=exact`, `triage=none` (section 11.1). A manifest header (`X-Export-Manifest` response header, or a sidecar file for snapshots) carries the repository, the filters, the highest `seq`, the processed default-branch SHA, the line count and a SHA-256.
+Filters apply to the **annotation**, by its projection at the time of the export, and the export contains **all events** of the matching annotations, so a consumer can replay them. Without filters it exports everything. The same filters, with `status=open`, `anchor_state=exact`, `triage=none` (section 11.1), give the open work for a tool that is not an MCP client; Grok uses MCP instead (section 11.8).1). A manifest header (`X-Export-Manifest` response header, or a sidecar file for snapshots) carries the repository, the filters, the highest `seq`, the processed default-branch SHA, the line count and a SHA-256.
 
 ### 15.2 Backups and snapshots
 
 | Layer | What | Where | Frequency | Retention |
 |---|---|---|---|---|
-| 1. Physical | Base backup plus continuous WAL archiving (CloudNativePG with the Barman Cloud plugin) | S3-compatible object storage, bucket A | Base backup daily; WAL continuously | 30 days; point-in-time recovery |
+| 1. Physical | Base backup plus continuous WAL archiving (CloudNativePG with the Barman Cloud plugin), or, on a small VPS, the nightly `pg_dump` alternative of section 13.5 | S3-compatible object storage, bucket A | Base backup daily; WAL continuously | 30 days; point-in-time recovery (plugin only) |
 | 2. Logical | Full JSONL export, plus `manifest.json` (counts, highest `seq`, SHA-256, schema version) | S3-compatible object storage, bucket B | Nightly | 365 days, with versioning or object lock |
 
-No object-storage provider is formally chosen. The chart and the Terraform speak the **S3 API** (endpoint, bucket, region, credentials): AWS S3, Cloudflare R2, Backblaze B2, Garage, an in-cluster **MinIO**, or any other S3-compatible endpoint are all fine. **OVHcloud Object Storage** (S3-compatible) is the natural target for layer 1 backups: the node is already an OVHcloud VPS, latency is low and billing stays in one place. That is a hint, not a decision.
+The chart and the Terraform speak the **S3 API** (endpoint, bucket, region, credentials): AWS S3, Cloudflare R2, Backblaze B2, Garage, an in-cluster **MinIO**, or any other S3-compatible endpoint are all compatible. **Recommendation: OVHcloud Object Storage** (S3-compatible) for layer 1: the node is already an OVHcloud VPS, latency is low and billing stays in one place. It is a recommendation, not a hard dependency.
 
 The two buckets **should not share a failure domain**. A different provider, or at least a different region (for example GRA and SBG on OVHcloud), is what we want for the nightly JSONL snapshot; a different account is even better. At a minimum, use different buckets with separate credentials. If both live on the same VPS disk as the Postgres `local-path` volume (a MinIO on that disk, for example), a node loss can take the database and both copies of the backups with it, and section 13.5 has nothing to restore from. MinIO is compatible; it must not be the only copy, and it must not sit on the same disk as the database PVC.
 
@@ -1276,10 +2000,12 @@ Layer 1 restores the database fast. Layer 2 is **readable without Postgres or Cl
 
 ### 15.3 Restore
 
-On a single-node VPS, this is the path after node loss, disk loss or operator error (section 13.5). Merges on the books are not blocked while it runs; they land without being re-anchored until catch-up (section 10.4).
+On a single-node VPS, this is the path after node loss, disk loss or operator error (section 13.5). Merges on the books are not blocked while it runs; they land without being re-anchored until catch-up (section 10.5).
 
-1. **Point-in-time recovery (preferred).** Bootstrap a new CloudNativePG `Cluster` from the object store (`bootstrap.recovery`, a target time or the latest consistent state). Wait until the primary is ready. Point `annot-app` and `annot-worker` at the new RW service (the operator issues a new Secret; update the `existingSecret` reference if the name changed). Confirm `/readyz`. Run `annot rebuild-projection` and the comparison of section 4.4. The reconciliation job then catches up: it advances `processed_sha` and redelivers failed webhooks. Check the default-branch triage queue before considering the incident closed: every annotation that needs a decision for commits that landed during the outage should be there.
-2. **From a JSONL snapshot (layer 2).** Use this when layer 1 is also gone. `annot import <file>` into an **empty** database: it validates every line against the schema, checks `event_id` uniqueness and `seq` order, inserts with the original `seq`, `recorded_at` and `ts` (the only code path allowed to set them), then rebuilds the projection and compares the highest `seq` and counts with the manifest. Staged events and sessions are not exported: pending decisions on open pull requests must be made again. Then run reconciliation as above (`processed_sha` versus the default-branch tip). Events written after the snapshot are lost (RPO = the snapshot interval, up to 24 hours).
+If the node itself is gone, first reprovision the VPS, install k3s and bootstrap Flux with the same age key (section 13.2): the workloads, the tunnel and the secrets come back from the service repository. Then:
+
+1. **Point-in-time recovery (preferred).** Bootstrap a new CloudNativePG `Cluster` from the object store (`bootstrap.recovery`, a target time or the latest consistent state). Wait until the primary is ready. Point `annot-app` and `annot-worker` at the new RW service (the operator issues a new Secret; update the `existingSecret` reference if the name changed). Confirm `/readyz`. Run `annot rebuild-projection` and the comparison of section 4.4. The poll then catches up: it advances `processed_sha` (section 10.5). Check the default-branch triage queue before considering the incident closed: every annotation that needs a decision for commits that landed during the outage should be there.
+2. **From a JSONL snapshot (layer 2).** Use this when layer 1 is also gone. `annot import <file>` into an **empty** database: it validates every line against the schema, checks `event_id` uniqueness and `seq` order, inserts with the original `seq`, `recorded_at` and `ts` (the only code path allowed to set them), then rebuilds the projection and compares the highest `seq` and counts with the manifest. Then run reconciliation as above (`processed_sha` versus the default-branch tip). Events written after the snapshot are lost (RPO = the snapshot interval, up to 24 hours).
 3. **Drill.** Restore the latest snapshot into a scratch database each quarter, and run `annot rebuild-projection` plus the test of section 4.4 on it. Once a year, also rehearse a CNPG recovery from bucket A, including the `/readyz`, reconciliation and triage-queue checks.
 
 ## 16. Tooling and code gaps
@@ -1303,17 +2029,18 @@ All of the following is built in `jrcligny/book-annotator` (placeholder, section
 
 | Piece | Content |
 |---|---|
-| Service (`annot-app`, `annot-worker`) | API, webhook receiver, job queue, write path (section 4.5), re-anchoring library (section 9), advance and reconcile (section 10), auth (section 14), export and import. Depends on the published reader package (reader SPEC §14) |
+| Service (`annot-app`, `annot-worker`) | API, polling and job queue, write path (section 4.5), re-anchoring library (section 9), advance (section 10), Access JWT validation and principal mapping (section 14), export and import. Depends on the published reader package (reader SPEC §14) |
+| MCP server | Streamable HTTP endpoint and the tools of section 11.8, including the verification of section 11.9. Built with the official MCP TypeScript SDK, in the same process as `annot-app` |
 | Re-anchoring library | Pure functions `reanchor(oldText, newText, anchor, options)`, usable by the service and by tests. Libraries: diff-match-patch, a ULID implementation, a JSON Schema draft 2020-12 validator. Lives in the service repository, not in `tools/reader` |
 | Reader app mode | Capture form, highlights, triage queue, `ref` handling (reader SPEC §12). Islands may be built in the service, on top of the package; the library contract does not include the UI |
 | `annot` CLI | A client of the API |
-| Helm chart, Terraform of this stack, SQL migrations | Section 13 and section 13.8 |
+| Helm chart, Flux manifests, devcontainer, Terraform of this stack, SQL migrations | Sections 13.2, 13.8 and 13.9 |
 
 CLI, as a client of the API:
 
 | Command | Effect |
 |---|---|
-| `annot login` | Device flow, stores a token |
+| `annot login` | Signs in through Cloudflare Access (section 14.1) |
 | `annot add` | Creates an annotation from a selection (file, positions); the service computes quote, context, `heading_path`, `base_sha` |
 | `annot comment`, `annot resolve`, `annot reopen` | The matching event |
 | `annot list` | The projection, filterable by book, chapter, category, status, triage |
@@ -1330,32 +2057,48 @@ Gone from the previous design: `annot sync` (nothing to merge), `annot check` an
 Documentation only was changed on `feat/reader` for this architecture ([`tools/reader/SPEC.md`](../../tools/reader/SPEC.md) §12, §13 and §14). The code has these gaps, to close in later pull requests of this repository:
 
 1. **Obsolete journal checks.** `checkAnnotationCategories` (`src/categories.ts`) reads `<book>/.annotations/*.jsonl` and compares with `git show <ref>:<path>`; `src/cli/check.ts` has `--base` and `READER_BASE_REF`; `ci/reader.yml` computes and passes the base ref. None applies any more: remove them, keep the static category checks. Do not export `checkAnnotationCategories` in the published package (reader SPEC §14).
-2. **No app target.** Only the static Astro build exists. App mode (Astro with the Node adapter, `ref` support, dynamic `page.json` and `categories.json`, auth-aware layout) is to build, if the UI stays in this package; otherwise it is built in the service on top of the library.
+2. **No app target.** Only the static Astro build exists. App mode (Astro with the Node adapter, `ref` support, dynamic `page.json` and `categories.json`, identity display from `/api/v1/whoami`) is to build, if the UI stays in this package; otherwise it is built in the service on top of the library.
 3. **Loaders read a directory.** `listBooks`, `loadBook`, `getCategories` and `buildSiteModel` take a working directory. The service can call them on a `git archive` extract of a SHA or tree without change; a cleaner API would take a file-reader function, or the `resolveCategories(base, book)` function on parsed YAML, so no extraction is needed. That file-reader form should be part of the published contract once it exists.
 4. **No annotation UI.** Capture form, highlight layer (`sourceRangeToRendered`), thread panel, triage queue with the diff view, pull request context. None exists.
 5. **`page.json` is a static file** next to each page. The service must produce it per `ref`, and cache it by blob SHA and reader version.
-6. **Raw HTML.** Check that `render()` cannot emit raw HTML from Markdown in app mode (section 14.5), and add a Content-Security-Policy.
+6. **Raw HTML.** Check that `render()` cannot emit raw HTML from Markdown in app mode (section 14.6), and add a Content-Security-Policy.
 7. **The package is not published yet.** `package.json` is private, named `@ai-generated-books/reader`, and lists the site's dependencies. Publishing (reader SPEC §14) needs a library-only export, a GitHub Packages release workflow, `loadBookCategories` on the package's public entry, and a documented semver policy. The re-anchoring library, ULID generation and JSON Schema validation are not gaps in the reader: they belong in `book-annotator`.
 8. **Per-book category additions** (`workshop`, `listing`, `math`) are proposals, unchanged by this architecture.
 
 ## 17. Open questions
 
-1. **Astro SSR in the same process as the API**, or a separate API plus a single-page reader? Proposed: Astro SSR in `annot-app`, to keep one renderer and one deployable.
-2. **Annotating text that is only on a pull request.** Not supported today (section 10.2). Wanted later, with the machinery of section 10.6?
-3. **Section 9.8 exception** (`triage_skip: ai_batch`). Keep it or drop it? It is isolated so it can be removed without touching the rest.
-4. **Recategorization.** A `triaged` event with `decision: modify` already changes the category in triage. Is a dedicated `recategorized` event worth adding for cases outside triage, instead of resolving as `duplicate` and re-creating?
-5. **Privacy and erasure.** Exports sent to an external AI service contain the annotations and, through `base_sha`, can lead to book text: acceptable? And is an administrative redaction of an event (table owner only, leaving a tombstone) wanted?
-6. **Snapshots in the repository.** Section 15.2 argues for object storage only. Do you want a periodic snapshot committed anyway, for example at each book release?
-7. **Thresholds.** `FUZZY_ACCEPT = 0.75`, `AMBIGUITY_DELTA = 0.05`, the 3-line / 200-code-point context and the 80-code-point tolerance of the scope guard are starting points, to be calibrated on the first annotated chapters.
-8. **`book` and `cross_chapter` scopes.** Automatic rewrite in v2, or always split by a human?
-9. **Annotations on `PLAN.md` and `STYLE.md`.** The schema accepts any `.md` file of a book. Should they be annotated with the same service?
-10. **Per-book categories.** The `workshop`, `listing` and `math` additions on `feat/reader` are proposals awaiting validation.
-11. **Workflow scope.** `ci/reader.yml` is stored under `tools/reader/ci/` because the token that pushed `feat/reader` has no `workflow` scope. Still relevant? (The reader's own workflow, build and deploy of Pages, and the reader package release workflow of reader SPEC §14, still need to be installed.)
-12. **Repository name.** The service repository is referred to as `jrcligny/book-annotator` throughout; confirm or rename it when it is created (section 3.5).
+New with the choice of stack (items 1 to 11):
 
-Resolved in this revision: the service and its Helm chart live in a separate repository, not in `tools/annot/` and not in a separate infra repo (section 3.5); secret provisioning stays provider-agnostic (section 13.4); object storage stays S3-compatible-agnostic, with OVHcloud Object Storage as the natural but undecided backup target and snapshots ideally in another region or provider (section 15.2); Postgres is a single CloudNativePG instance on a single-node k3s on an OVHcloud VPS (sections 13.3 and 13.5); there is no required check run, no pull request dry-run and no staged decisions — triage happens after a default-branch push and never blocks a merge (section 10); anchors are content-based hunks, and `TextPositionSelector` is an optional hint (section 5.1).
+1. **Which authentication method does Grok's MCP client support?** Documentation of xAI's Remote MCP tool lists `server_url` (Streamable HTTP or SSE), an `authorization` value sent as the `Authorization` header and arbitrary `headers`, and no interactive OAuth flow. So the **service token** (`CF-Access-Client-Id` and `CF-Access-Client-Secret` as `headers`) is the default of section 11.8, and Access's Managed OAuth is probably not usable by Grok. This is **not tested against Access**. To verify with a real Grok session (and for every Grok surface the owner uses, since a consumer connector may differ from the API). If neither works, a fallback is a small header-translating gateway, which this spec does not want.
+2. **Polling, CI notifier, or webhook bypass?** Default: polling every 5 minutes (section 10.3). Is up to 5 minutes of latency acceptable? If not: the CI notifier through Access (section 10.7 A, recommended) or an Access bypass for one webhook path (section 10.7 B, an exception to "Access in front of everything").
+3. **Postgres in the cluster or an OVH managed database?** Default: CloudNativePG on the VPS (section 13.5). And, linked to it: on a 4 GB VPS, give up the Barman plugin (and so cert-manager) for a nightly `pg_dump`, or keep the plugin on an 8 GB VPS?
+4. **VPS-1 or VPS-2?** Choose by RAM and disk: 8 GB and at least 75 GB recommended (section 13.5). OVH's ranges and prices changed over the last two years; confirm on the current catalogue.
+5. **DNS.** Tunnel hostnames and Access need the zone on Cloudflare DNS. Move the name servers of an existing OVH domain to Cloudflare, or use a dedicated domain? Which two hostnames (UI and MCP)?
+6. **GitHub credential.** Read-only deploy key (default), or a fine-grained token with Contents: read, if SSH egress or REST polling is wanted (section 10.1)? A GitHub App is no longer planned.
+7. **Resolution by the AI** (section 11.9). Accept the rule as written (passage scope, `fixed` only, registered batch, first-parent commit whose diff touches the zone, human reopen blocks a second AI resolve, 50 per hour)? Or require a human click, as before? Should the verdict of the judge be a precondition?
+8. **Image updates.** The release workflow commits the new tag (default), or Flux image automation with a write deploy key? One repository, as the owner asked, or an app and a GitOps repository (section 3.5)?
+9. **Break-glass access.** SSH through a host-level tunnel and Cloudflare's browser terminal (section 13.3), with the OVH console as last resort. Acceptable, or is there another access path already in place?
+10. **Identity provider and people.** One-time PIN by email, or GitHub or Google as an identity provider in Access? One person, or several, and with which roles (`reviewer`, `viewer`)?
+11. **An AI reviewer that creates annotations** through MCP (`create_annotation`): wanted in a later version? It is not in the initial tool set (section 11.8).
 
-Resolved earlier: the capture UI (reading view of `tools/reader`, with the DOM `Range` converted by `rangeToBlockOffsets` and `renderedRangeToSource`, section 5.2); "CI writes" and "protected branch token" (no longer exist: the service writes to its own database, not to the repository); "privacy of threads" (threads are in the database, behind sign-in).
+Carried over:
+
+12. **Astro SSR in the same process as the API**, or a separate API plus a single-page reader? Proposed: Astro SSR in `annot-app`, to keep one renderer and one deployable.
+13. **Annotating text that is only on a pull request.** Not supported today (section 10.2). Wanted later, with the machinery of section 10.8 (which would bring a GitHub App back)?
+14. **Section 9.8 exception** (`triage_skip: ai_batch`). Keep it or drop it? It is isolated so it can be removed without touching the rest. (It shares the batch registry with section 11.9.)
+15. **Recategorization.** A `triaged` event with `decision: modify` already changes the category in triage. Is a dedicated `recategorized` event worth adding for cases outside triage, instead of resolving as `duplicate` and re-creating?
+16. **Privacy and erasure.** Through MCP, annotation bodies, quotes and passages are sent to the AI provider, and a service-token secret transits its infrastructure: acceptable? And is an administrative redaction of an event (table owner only, leaving a tombstone) wanted?
+17. **Snapshots in the repository.** Section 15.2 argues for object storage only. Do you want a periodic snapshot committed anyway, for example at each book release?
+18. **Thresholds.** `FUZZY_ACCEPT = 0.75`, `AMBIGUITY_DELTA = 0.05`, the 3-line / 200-code-point context and the 80-code-point tolerance of the scope guard are starting points, to be calibrated on the first annotated chapters.
+19. **`book` and `cross_chapter` scopes.** Automatic rewrite in v2, or always split by a human?
+20. **Annotations on `PLAN.md` and `STYLE.md`.** The schema accepts any `.md` file of a book. Should they be annotated with the same service?
+21. **Per-book categories.** The `workshop`, `listing` and `math` additions on `feat/reader` are proposals awaiting validation.
+22. **Workflow scope.** `ci/reader.yml` is stored under `tools/reader/ci/` because the token that pushed `feat/reader` has no `workflow` scope. Still relevant, and the same applies to the CI notifier of section 10.7 A? (The reader's own workflow, build and deploy of Pages, and the reader package release workflow of reader SPEC §14, still need to be installed.)
+23. **Repository name.** The service repository is referred to as `jrcligny/book-annotator` throughout; confirm or rename it when it is created (section 3.5).
+
+Resolved in this revision: GitHub OAuth, the collaborator check and the GitHub App (replaced by Cloudflare Access, a configuration allowlist and a read-only deploy key); Traefik, cert-manager for ingress, Let's Encrypt and ports 80 and 443 (replaced by a Cloudflare Tunnel with a deny-all firewall); webhooks as the trigger (replaced by polling); "an AI never resolves" (relaxed for one verified case, proposal, section 11.9); JSONL as the AI's input (replaced by MCP); where the stack runs (OVH VPS with single-node k3s, Postgres on the VPS by default); one repository for the app, chart and Flux manifests; SOPS and age for secrets.
+
+Resolved earlier: the capture UI (reading view of `tools/reader`, with the DOM `Range` converted by `rangeToBlockOffsets` and `renderedRangeToSource`, section 5.2); "CI writes" and "protected branch token" (the service writes to its own database, not to the repository); "privacy of threads" (threads are in the database, behind Access); the service in its own repository and the reader as a versioned package (section 3.5); the S3-compatible object storage stays provider-agnostic, with OVH Object Storage recommended (section 15.2); no required check run, no pull request dry-run and no staged decisions (section 10); anchors are content-based hunks, `TextPositionSelector` an optional hint (section 5.1).
 
 ## Appendix A. Reading the example
 
@@ -1369,16 +2112,16 @@ Quotes (`exact`, `prefix`, `suffix`) are French because they are copied from the
 | 2 | `created` B, `clarify`, `rewrite` | Opaque metaphor, `acceptance_criteria`, `style_rule` |
 | 3 | `created` C, `section` scope, `example` | A remark that does not fit a passage |
 | 4 | `created` D, `passage`, in the same encadré as B | A neighbouring sentence, not in the batch |
-| 5-6 | `status_changed` A and B → `in_progress` | Start of a batch (`batch_id`) |
-| 7-8 | `commented` by the AI writer | `addressed` report, batch `commit_sha` (informational) |
-| 9 | `commented` by the judge on B | `partially_addressed`: the criterion is not met |
+| 5-6 | `status_changed` A and B → `in_progress` | Start of a batch (`batch_id`), written by `start_batch` for the AI principal. Every event of an AI carries `on_behalf_of` (here the owner, whose Access identity owns the service token, section 14.3) |
+| 7-8 | `commented` by the AI writer | `addressed` verdicts through `record_verdict`, batch `commit_sha` (informational), `on_behalf_of` |
+| 9 | `commented` by the judge on B | `partially_addressed`: the criterion is not met. The judge is another principal (role `ai-judge`) and cannot resolve |
 | 10 | Human `commented`, `reply_to` | Reply to the judge |
 | 11 | `status_changed` B → `open` | Back to the next batch |
 | 12 | `reanchored` B by the service, `drifted`, `fuzzy`, 0.78, `needs_triage: false`, `triage_skip: ai_batch` | Written at merge by `advance_default`. The quote changed with the partial rewrite; triage is skipped because this is the annotation the AI batch addressed (section 9.8) |
 | 13 | `reanchored` C, `exact`, `surrounding: changed`, `needs_triage: false` | The section body changed, but the heading path and the file did not; a section-scoped remark is not triaged on ordinary body edits |
 | 14 | `reanchored` D, `exact`, `surrounding: changed`, `needs_triage: true` | The quote is intact, but the enclosing block was rewritten; a passage-scoped remark is triaged |
 | 15 | `triaged` D, `decision: keep` | After the merge has landed and D was put in the triage queue: the human keeps the remark on the new block, with `base_sha` = the default-branch (merge) commit |
-| 16 | `resolved` A, `fixed`, `pr: 12` | Resolved on the default branch after the merge. `resolved_in_sha` is the merge commit (proposed from `Annotation-Ids`); `pr` is an optional pointer. There is no `pending` placeholder and no `resolution_recorded` event |
+| 16 | `resolved` A by the **AI writer**, `fixed`, `pr: 12` | Resolved on the default branch after the merge, through `mark_resolved` (section 11.9). `resolved_in_sha` is the merge commit; the service checked that it is on the first-parent history and that its diff touches A's zone. The event carries `actor.kind: ai` and `on_behalf_of` the owner, and appears in the "resolved by an AI, to review" list. A human can `reopen` it. There is no `pending` placeholder and no `resolution_recorded` event |
 | 17 | `reanchored` B, `manual`, `exact` | Human confirmation of the new selector after the merge, not a `triaged` event, because triage was not requested |
 
-Rows 12–16 are the post-merge sequence on the default branch: the service re-anchors, then the human triages D and resolves A with the merge SHA. `seq` is the order. All three categories used (`style`, `clarify`, `example`) belong to the base list, so they are valid for every book.
+Rows 12–16 are the post-merge sequence on the default branch: the service re-anchors, the human triages D, and the AI resolves A with the merge SHA (a human may equally resolve A, with any resolution type). `seq` is the order. All three categories used (`style`, `clarify`, `example`) belong to the base list, so they are valid for every book.
