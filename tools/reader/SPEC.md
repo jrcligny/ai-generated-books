@@ -374,7 +374,7 @@ All components follow the rules of this document: English chrome, book content i
 | Content-based hunk anchors, optional position hint | §5.1, §9.3 |
 | Endpoints and API of the service | §3.4 |
 | GitHub access (read-only deploy key), polling of the default branch, downtime catch-up; PR checks as a future option | §10 |
-| MCP server for Grok, resolution by the AI | §11.8, §11.9 |
+| MCP server for Grok (verdicts and comments; the AI does not resolve) | §11.8, §11.9 |
 | Deployment (k3s on an OVH VPS, Flux, Cloudflare Tunnel, devcontainer) | §13 |
 | Authentication (Cloudflare Access, JWT validation, allowlist, authorization matrix) | §14 |
 | Export and archive | §15 |
