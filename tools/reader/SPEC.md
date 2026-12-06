@@ -1,6 +1,6 @@
 # Reader: specification
 
-Status: current for `tools/reader` on `feat/reader`, except section 12 (the annotation-app mode, planned, not built) and the divergences listed in section 13 (code that still follows a superseded design). Otherwise this document describes what the code does; when one changes, change the other in the same pull request. The annotation service (Postgres as source of truth, GitHub App, k3s on an OVHcloud VPS), the event model and the annotation rules are specified in [`docs/annotations/SPEC.md`](../../docs/annotations/SPEC.md) (branch `docs/annotation-spec`), referred to below as **the annotation SPEC**. This document does not restate it. Annotations are **not stored in the repository**: the reader holds no annotation data. The service will live in a separate repository and will consume this reader as a versioned npm package (section 14).
+Status: current for `tools/reader` on `feat/reader`, except section 12 (the annotation-app mode, planned, not built) and the divergences listed in section 13 (code that still follows a superseded design). Otherwise this document describes what the code does; when one changes, change the other in the same pull request. The annotation service (Postgres as source of truth; single-node k3s on an OVH VPS, published only through a Cloudflare Tunnel behind Cloudflare Access, with no open port; polling of GitHub; an MCP server for Grok), the event model and the annotation rules are specified in [`docs/annotations/SPEC.md`](../../docs/annotations/SPEC.md) (branch `docs/annotation-spec`), referred to below as **the annotation SPEC**. This document does not restate it. Annotations are **not stored in the repository**: the reader holds no annotation data. The service will live in a separate repository and will consume this reader as a versioned npm package (section 14).
 
 Language rule: everything outside the books is in English (site chrome, labels, `aria-label`s, messages, comments, documentation, YAML keys and descriptions). Book content (chapters, glossaries, titles, callout labels) stays in the book language (French) and is never translated by the reader.
 
@@ -191,7 +191,7 @@ override:
 4. `add`: needs `id`, `label`, `color`, `default_action`; invalid or existing id → error.
 5. The result must contain `structure`, `fact_check` and `example` (with `extends: none`, add them back).
 
-`getCategories(bookId, root)` returns the resolved list; without the book file, the base list. Whether an event uses a category of the book's list, or a retired one, is checked by the annotation service when it writes the event and in its check run (annotation SPEC §6.1, §10.4); the reader checks only the files. Current per-book additions (proposals): `workshop` (construire-agent-conversationnel), `listing` (construire-coding-agent), `math` (fondamentaux-machine-learning).
+`getCategories(bookId, root)` returns the resolved list; without the book file, the base list. Whether an event uses a category of the book's list, or a retired one, is checked by the annotation service when it writes the event, with an alert in the app after a default-branch advance if a used category was removed (annotation SPEC §6.1, §10.4); the reader checks only the files. Current per-book additions (proposals): `workshop` (construire-agent-conversationnel), `listing` (construire-coding-agent), `math` (fondamentaux-machine-learning).
 
 ## 5. Source map
 
@@ -297,7 +297,7 @@ Pagefind indexes only `article[data-pagefind-body]` (book text), with `--force-l
 | `npm run build` | A cross-reference points to a missing anchor; Astro or Pagefind error |
 | `npm run test:dist` | Post-build: `lang` attributes, inline theme script, every `data-sid` block of every page matches `page.json` against the normalised source, pager and navigation markup, endpoints and search index present |
 
-The reader's checks need no database and read no annotation data. Everything that depends on annotations (schema of events, categories in use, re-anchoring, triage, scope guard of AI batches) is checked by the annotation service and reported as a GitHub check run (annotation SPEC §10), not by this CI.
+The reader's checks need no database and read no annotation data. Everything that depends on annotations (schema of events, categories in use, re-anchoring, triage, scope guard of AI batches) is checked by the annotation service when it writes events and after each default-branch advance, and reported in its own app, not as a GitHub check run (annotation SPEC §10), and not by this CI.
 
 Workflow: `ci/reader.yml` (to copy into `.github/workflows/`, see README "Publishing"). It runs on pull requests and pushes to `main`, runs `check`, `test`, `build` and `test:dist`, and deploys `dist/` to GitHub Pages from `main`. (The file in the repository still passes `--base`; section 13, item 1.)
 
@@ -314,7 +314,7 @@ Skip link to `#content`; landmarks (`header`, `nav` "Books and chapters", breadc
 
 ## 12. Annotation-app mode (planned, not built)
 
-Annotations are captured, stored and triaged by the **annotation service**, which runs on the owner's k3s cluster and keeps its data in Postgres (annotation SPEC §3). Its user interface is this reader, built in a second mode. The static site is unchanged.
+Annotations are captured, stored and triaged by the **annotation service**, which runs on the owner's single-node k3s cluster (an OVH VPS, reachable only through a Cloudflare Tunnel and Cloudflare Access) and keeps its data in Postgres (annotation SPEC §3, §13). Its user interface is this reader, built in a second mode. The static site is unchanged.
 
 ### 12.1 Two targets, one renderer
 
@@ -323,7 +323,7 @@ Annotations are captured, stored and triaged by the **annotation service**, whic
 | Host | GitHub Pages | `annot-app` of the annotation service, in `jrcligny/book-annotator` (placeholder, annotation SPEC §3.5, §13) |
 | Build | Astro static output (`dist/`) | Astro SSR with the Node adapter |
 | Source text | Working tree at build time | Git objects at a `ref`, read from the service's mirror (annotation SPEC §5.5) |
-| Audience | Public | Signed-in collaborators of the repository (annotation SPEC §14) |
+| Audience | Public | Never public: only the people that Cloudflare Access authenticates and the service's allowlist admits (annotation SPEC §14) |
 | Annotations | Never loaded, never shown, never stored in `dist/` | Highlights, threads, capture, triage |
 | Endpoints | Static files | Same URLs, produced dynamically, with `?ref=` |
 
@@ -342,9 +342,11 @@ Annotation code (islands, API client) exists only in the app build. The static b
 |---|---|
 | `/<book>/<piece>/?ref=<sha>` | Reading view with highlights and capture. `ref` is a default-branch commit SHA; default: the processed tip (annotation SPEC §5.5) |
 | `/<book>/<piece>/page.json?ref=…`, `/<book>/glossary.json?ref=…`, `/<book>/categories.json?ref=…` | The endpoints of section 2.4, computed at `ref` |
-| `/triage` | Triage queue of the default branch (annotation SPEC §9.7). A `/triage?pr=N` view is a future option (annotation SPEC §10.6) |
-| `/api/v1/*`, `/auth/*`, `/webhooks/github` | Served by the same process; specified in annotation SPEC §3.4, §10.1 and §14 |
+| `/triage` | Triage queue of the default branch (annotation SPEC §9.7). A `/triage?pr=N` view is a future option (annotation SPEC §10.8) |
+| `/api/v1/*`, `/mcp` | Served by the same process; specified in annotation SPEC §3.4, §11.8 (the MCP server, the AI channel) and §14. There is no `/auth/*` (sign-in is Cloudflare Access, not a page of the app) and no webhook endpoint (the service polls GitHub, annotation SPEC §10.3) |
 | `/assets/anchor.js`, `/assets/sourcemap.js` | Unchanged |
+
+**Identity and requests.** The reader never handles credentials. Cloudflare Access authenticates before the request reaches the app, and the app validates the Access JWT (annotation SPEC §14.2); the islands show the identity from `GET /api/v1/whoami` and add the `X-Annot-Request` header to every state-changing request (annotation SPEC §14.1). The `/mcp` endpoint is not part of the reading view and uses no reader code except `render()` for `get_passage` in HTML format.
 
 At a `ref`, the site model is built from the tree at that ref: the service extracts it (`git archive`) into a cache directory and calls the existing loaders unchanged (annotation SPEC §5.5); the model is cached per (tree, reader version).
 
@@ -357,7 +359,7 @@ At a `ref`, the site model is built from the tree at that ref: the service extra
 | `ThreadPanel` | Sheet, ScrollArea, Badge, Textarea, Button | Thread of the annotation under the cursor, status, comment, resolve |
 | `TriageQueue` | Sheet or Dialog, Badge, Button | Keep, Modify, Resolve with the diff view (annotation SPEC §9.7); sends `expected_seq`. Competing candidates are listed when the match is ambiguous |
 | `TriageBadge` | Badge, in `SiteHeader` | Count of annotations awaiting triage in the current context |
-| `RefBanner` | Alert | Shown when `ref` is not the default-branch tip: "Viewing pull request #N" or a SHA |
+| `RefBanner` | Alert | Shown when `ref` is not the default-branch tip: "Viewing commit <sha>" |
 
 All components follow the rules of this document: English chrome, book content in the book language, light and dark themes, accessible names in English.
 
@@ -371,9 +373,10 @@ All components follow the rules of this document: English chrome, book content i
 | Triage rules and queue UX | §9.7 |
 | Content-based hunk anchors, optional position hint | §5.1, §9.3 |
 | Endpoints and API of the service | §3.4 |
-| GitHub access, default-branch webhooks, downtime catch-up; PR checks as a future option | §10 |
-| Deployment (k3s on an OVHcloud VPS) | §13 |
-| Sign-in and roles | §14 |
+| GitHub access (read-only deploy key), polling of the default branch, downtime catch-up; PR checks as a future option | §10 |
+| MCP server for Grok, resolution by the AI | §11.8, §11.9 |
+| Deployment (k3s on an OVH VPS, Flux, Cloudflare Tunnel, devcontainer) | §13 |
+| Authentication (Cloudflare Access, JWT validation, allowlist, authorization matrix) | §14 |
 | Export and archive | §15 |
 | How the service consumes this package | §3.5, and section 14 of this document |
 
@@ -382,7 +385,7 @@ All components follow the rules of this document: English chrome, book content i
 Sections 12 and this one were written for the architecture change recorded in the annotation SPEC (documentation only; no code was changed). The code at `73abfd0` still has:
 
 1. **Journal checks, obsolete.** `checkAnnotationCategories` in `src/categories.ts` reads `<book>/.annotations/*.jsonl` and compares with `git show <ref>:<path>`; `src/cli/check.ts` accepts `--base` and `READER_BASE_REF`; `ci/reader.yml` computes the base ref, checks out with full history and passes `--base`. They belong to the superseded design and are to be removed; keep the file validation of section 4.6.
-2. **No app target** (section 12): no SSR build, no `ref` handling, no dynamic endpoints, no auth-aware layout.
+2. **No app target** (section 12): no SSR build, no `ref` handling, no dynamic endpoints, no identity display (`/api/v1/whoami`).
 3. **Loaders read a directory.** `listBooks`, `loadBook`, `getCategories` and `buildSiteModel` take a root directory. The service works around it with `git archive`; a file-reader parameter (or `resolveCategories` on parsed YAML) would avoid the extraction.
 4. **No annotation components** (section 12.4).
 5. **`page.json` is a static file per page**; the app must produce it per `ref`.
