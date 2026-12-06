@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/jrcligny/ai-generated-books/docs/annotations/annotation-event.schema.json",
-  "title": "Review annotation journal event",
-  "description": "One line of a <book>/.annotations/*.jsonl file. See docs/annotations/SPEC.md. Category membership is not checked here: CI checks it against the book's resolved category list (SPEC section 6.1).",
+  "title": "Review annotation event",
+  "description": "One event of the annotation service (docs/annotations/SPEC.md). Events are stored in the 'events' table of Postgres, the source of truth; this schema is the contract for the 'payload' column and for the lines of a JSONL export. Category membership is not checked here: the service checks it against the book's resolved category list (SPEC section 6.1).",
   "type": "object",
   "required": [
     "schema_version",
@@ -30,17 +30,26 @@
         "status_changed",
         "resolved",
         "reopened",
-        "resolution_recorded",
         "triaged"
       ]
     },
     "ts": {
       "type": "string",
       "format": "date-time",
-      "description": "RFC 3339, in UTC (Z suffix)."
+      "description": "RFC 3339, in UTC (Z suffix). Time of the decision or observation, set by the service. Informational: 'seq' defines the order."
     },
     "actor": {
       "$ref": "#/$defs/actor"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Position in the append-only events table (SPEC section 4). Assigned by the database on insert; present in exports, absent from the stored payload."
+    },
+    "recorded_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Time the row was inserted. Differs from 'ts' for decisions staged on a pull request and materialized at merge (SPEC section 10.5). Present in exports, absent from the stored payload."
     }
   },
   "allOf": [
@@ -120,18 +129,6 @@
       "if": {
         "properties": {
           "type": {
-            "const": "resolution_recorded"
-          }
-        }
-      },
-      "then": {
-        "$ref": "#/$defs/resolution_recorded"
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "type": {
             "const": "triaged"
           }
         }
@@ -154,7 +151,88 @@
             "type": "object",
             "properties": {
               "kind": {
-                "const": "human"
+                "enum": [
+                  "human"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "resolved"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "actor": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "human"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "reopened"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "actor": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "human"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "reanchored"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "actor": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "service",
+                  "human"
+                ]
               }
             },
             "required": [
@@ -195,13 +273,13 @@
           "enum": [
             "human",
             "ai",
-            "ci"
+            "service"
           ]
         },
         "id": {
           "type": "string",
           "minLength": 1,
-          "description": "GitHub login for a human, tool name for AI or CI."
+          "description": "GitHub login for a human, token or agent name for an AI, 'annotation-service' for the service."
         },
         "model": {
           "type": "string",
@@ -410,7 +488,7 @@
         "category": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]*$",
-          "description": "Category id from the book's resolved category list (annotations/categories.base.yml + <book>/annotation-categories.yml). Membership is checked by CI, not by this schema."
+          "description": "Category id from the book's resolved category list (annotations/categories.base.yml + <book>/annotation-categories.yml). Membership is checked by the service, not by this schema."
         },
         "action": {
           "enum": [
@@ -803,7 +881,7 @@
               "const": "pending"
             }
           ],
-          "description": "SHA of the main commit that contains the fix (fixed) or the examined text (other types). 'pending' until the pull request is merged: post-merge CI completes it with a resolution_recorded event. The same field is used on a triaged event with decision resolve, and then points to the commit that rewrote the passage."
+          "description": "SHA of the default-branch commit that contains the fix (fixed) or the examined text (other types). The literal 'pending' (with 'pr') exists only in a decision staged on an open pull request: at merge the service replaces it with the merge commit SHA before the event is appended to the events table (SPEC section 8). The same field is used on a triaged event with decision resolve."
         },
         "pr": {
           "type": "integer",
@@ -848,6 +926,23 @@
               "note"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "resolved_in_sha": {
+                "const": "pending"
+              }
+            },
+            "required": [
+              "resolved_in_sha"
+            ]
+          },
+          "then": {
+            "required": [
+              "pr"
+            ]
+          }
         }
       ]
     },
@@ -862,34 +957,8 @@
         "reason"
       ]
     },
-    "resolution_recorded": {
-      "description": "Appended by CI after merge: records the SHA of a 'pending' resolution. resolved_event_id is the event_id of the resolved event, or of the triaged event with decision resolve.",
-      "properties": {
-        "resolved_event_id": {
-          "$ref": "#/$defs/ulid"
-        },
-        "resolved_in_sha": {
-          "$ref": "#/$defs/sha"
-        },
-        "method": {
-          "enum": [
-            "pr_merge_commit",
-            "blame"
-          ]
-        },
-        "pr": {
-          "type": "integer",
-          "minimum": 1
-        }
-      },
-      "required": [
-        "resolved_event_id",
-        "resolved_in_sha",
-        "method"
-      ]
-    },
     "triaged": {
-      "description": "Human decision on an annotation that needs triage (SPEC §9.7). actor.kind must be human.",
+      "description": "Human decision on an annotation that needs triage (SPEC section 9.7). actor.kind must be human.",
       "properties": {
         "decision": {
           "enum": [
@@ -915,7 +984,7 @@
         "category": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]*$",
-          "description": "Category id from the book's resolved category list. Membership is checked by CI."
+          "description": "Category id from the book's resolved category list. Membership is checked by the service."
         },
         "action": {
           "enum": [
@@ -974,7 +1043,7 @@
               "const": "pending"
             }
           ],
-          "description": "SHA of the main commit that contains the fix (fixed) or the examined text (other types). 'pending' until the pull request is merged: post-merge CI completes it with a resolution_recorded event. The same field is used on a triaged event with decision resolve, and then points to the commit that rewrote the passage."
+          "description": "SHA of the default-branch commit that contains the fix (fixed) or the examined text (other types). The literal 'pending' (with 'pr') exists only in a decision staged on an open pull request: at merge the service replaces it with the merge commit SHA before the event is appended to the events table (SPEC section 8). The same field is used on a triaged event with decision resolve."
         },
         "pr": {
           "type": "integer",
@@ -1115,6 +1184,23 @@
                 "then": {
                   "required": [
                     "note"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "resolved_in_sha": {
+                      "const": "pending"
+                    }
+                  },
+                  "required": [
+                    "resolved_in_sha"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "pr"
                   ]
                 }
               }
