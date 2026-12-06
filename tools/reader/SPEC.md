@@ -1,6 +1,6 @@
 # Reader: specification
 
-Status: current for `tools/reader` on `feat/reader`, except section 12 (the annotation-app mode, planned, not built) and the divergences listed in section 13 (code that still follows a superseded design). Otherwise this document describes what the code does; when one changes, change the other in the same pull request. The annotation service (Postgres as source of truth, GitHub App, check runs, k3s deployment), the event model and the annotation rules are specified in [`docs/annotations/SPEC.md`](../../docs/annotations/SPEC.md) (branch `docs/annotation-spec`), referred to below as **the annotation SPEC**. This document does not restate it. Annotations are **not stored in the repository**: the reader holds no annotation data.
+Status: current for `tools/reader` on `feat/reader`, except section 12 (the annotation-app mode, planned, not built) and the divergences listed in section 13 (code that still follows a superseded design). Otherwise this document describes what the code does; when one changes, change the other in the same pull request. The annotation service (Postgres as source of truth, GitHub App, k3s on an OVHcloud VPS), the event model and the annotation rules are specified in [`docs/annotations/SPEC.md`](../../docs/annotations/SPEC.md) (branch `docs/annotation-spec`), referred to below as **the annotation SPEC**. This document does not restate it. Annotations are **not stored in the repository**: the reader holds no annotation data. The service will live in a separate repository and will consume this reader as a versioned npm package (section 14).
 
 Language rule: everything outside the books is in English (site chrome, labels, `aria-label`s, messages, comments, documentation, YAML keys and descriptions). Book content (chapters, glossaries, titles, callout labels) stays in the book language (French) and is never translated by the reader.
 
@@ -320,7 +320,7 @@ Annotations are captured, stored and triaged by the **annotation service**, whic
 
 | | Static site | Annotation app |
 |---|---|---|
-| Host | GitHub Pages | `annot-app` of the annotation service (annotation SPEC §13) |
+| Host | GitHub Pages | `annot-app` of the annotation service, in `jrcligny/book-annotator` (placeholder, annotation SPEC §3.5, §13) |
 | Build | Astro static output (`dist/`) | Astro SSR with the Node adapter |
 | Source text | Working tree at build time | Git objects at a `ref`, read from the service's mirror (annotation SPEC §5.5) |
 | Audience | Public | Signed-in collaborators of the repository (annotation SPEC §14) |
@@ -340,13 +340,13 @@ Annotation code (islands, API client) exists only in the app build. The static b
 
 | URL | Content |
 |---|---|
-| `/<book>/<piece>/?ref=<sha\|pr/N>` | Reading view with highlights and capture. `ref` is a commit SHA or `pr/N` (merge tree evaluated for pull request N, annotation SPEC §10.3); default: the processed default-branch SHA |
+| `/<book>/<piece>/?ref=<sha>` | Reading view with highlights and capture. `ref` is a default-branch commit SHA; default: the processed tip (annotation SPEC §5.5) |
 | `/<book>/<piece>/page.json?ref=…`, `/<book>/glossary.json?ref=…`, `/<book>/categories.json?ref=…` | The endpoints of section 2.4, computed at `ref` |
-| `/triage`, `/triage?pr=N` | Triage queue of the default branch, or of a pull request (annotation SPEC §9.7) |
+| `/triage` | Triage queue of the default branch (annotation SPEC §9.7). A `/triage?pr=N` view is a future option (annotation SPEC §10.6) |
 | `/api/v1/*`, `/auth/*`, `/webhooks/github` | Served by the same process; specified in annotation SPEC §3.4, §10.1 and §14 |
 | `/assets/anchor.js`, `/assets/sourcemap.js` | Unchanged |
 
-At a `ref`, the site model is built from the tree at that ref: the service extracts it (`git archive`) into a cache directory and calls the existing loaders unchanged (annotation SPEC §5.5); the model is cached per (tree, reader version). A `pr/N` view is read-only for annotation creation in v1.
+At a `ref`, the site model is built from the tree at that ref: the service extracts it (`git archive`) into a cache directory and calls the existing loaders unchanged (annotation SPEC §5.5); the model is cached per (tree, reader version).
 
 ### 12.4 Components (planned, built on shadcn/ui)
 
@@ -355,7 +355,7 @@ At a `ref`, the site model is built from the tree at that ref: the service extra
 | `AnnotationLayer` | none (island, `client:load`) | Selection → `rangeToBlockOffsets` → `renderedRangeToSource` → anchor; highlights via `sourceRangeToRendered` |
 | `CaptureForm` | Popover or Sheet, Select, Textarea, ToggleGroup, Button | Category from `categories.json` (deprecated hidden), action, severity, acceptance criterion (annotation SPEC §6) |
 | `ThreadPanel` | Sheet, ScrollArea, Badge, Textarea, Button | Thread of the annotation under the cursor, status, comment, resolve |
-| `TriageQueue` | Sheet or Dialog, Tabs (default branch / pull request), Badge, Button | Keep, Modify, Resolve with the diff view (annotation SPEC §9.7); sends `expected_seq` |
+| `TriageQueue` | Sheet or Dialog, Badge, Button | Keep, Modify, Resolve with the diff view (annotation SPEC §9.7); sends `expected_seq`. Competing candidates are listed when the match is ambiguous |
 | `TriageBadge` | Badge, in `SiteHeader` | Count of annotations awaiting triage in the current context |
 | `RefBanner` | Alert | Shown when `ref` is not the default-branch tip: "Viewing pull request #N" or a SHA |
 
@@ -369,11 +369,13 @@ All components follow the rules of this document: English chrome, book content i
 | Source text at a SHA, `base_sha` | §5.5 |
 | Categories, per-book files, retiring | §6.1 |
 | Triage rules and queue UX | §9.7 |
+| Content-based hunk anchors, optional position hint | §5.1, §9.3 |
 | Endpoints and API of the service | §3.4 |
-| GitHub App, webhooks, check runs, service downtime | §10 |
-| Deployment on k3s | §13 |
+| GitHub access, default-branch webhooks, downtime catch-up; PR checks as a future option | §10 |
+| Deployment (k3s on an OVHcloud VPS) | §13 |
 | Sign-in and roles | §14 |
 | Export and archive | §15 |
+| How the service consumes this package | §3.5, and section 14 of this document |
 
 ## 13. Divergences and code gaps (docs ahead of code)
 
@@ -385,4 +387,71 @@ Sections 12 and this one were written for the architecture change recorded in th
 4. **No annotation components** (section 12.4).
 5. **`page.json` is a static file per page**; the app must produce it per `ref`.
 6. **Raw HTML.** Check that `render()` cannot emit raw HTML from Markdown, which matters once the app serves it behind a session, and define a Content-Security-Policy for the app.
-7. The re-anchoring library (`diff-match-patch`), ULID generation and JSON Schema validation are not in `tools/reader`: they belong to the service package (annotation SPEC §16.2, §17 question 1).
+7. **The package is not published yet** (section 14): `package.json` is private, named `@ai-generated-books/reader`, and lists the site's dependencies. Publishing needs a library-only export, a GitHub Packages release workflow, `loadBookCategories` on the public entry, and the semver policy below. The re-anchoring library, ULID generation and JSON Schema validation belong in `jrcligny/book-annotator` (placeholder), not here.
+
+## 14. Published package (planned)
+
+The annotation service lives in a separate repository (`jrcligny/book-annotator`, placeholder, annotation SPEC §3.5) and must consume this reader as a **versioned npm package**, not as a git submodule. This section is the contract of that package. It is not published yet (section 13, item 7).
+
+### 14.1 Identity and release
+
+- **Name (to confirm):** `@jrcligny/reader`. The current private `package.json` uses `@ai-generated-books/reader`; GitHub Packages scopes a package to the owner, so the published name should start with `@jrcligny/`. Confirm when the first release is cut.
+- **Registry:** GitHub Packages (`https://npm.pkg.github.com`), published from a release workflow in `ai-generated-books` on a tag such as `reader-v1.2.3`. The workflow is to be added once `tools/reader` is on the default branch (PR #22). The service authenticates to the registry with `read:packages` and pins the version in its lockfile.
+- **What is published:** the **library** only — `src/render.ts`, `src/sourcemap.ts`, `src/text.ts`, the loaders (`src/books.ts`, `src/glossary.ts`, `src/categories.ts`, `src/site/model.ts`), `src/types.ts`, and the client helper `client/anchor.js` (as a subpath export). The Astro site, shadcn/ui chrome, Pagefind and the CLI are not part of the package; they stay in this repository for GitHub Pages. The published artifact should be ESM with type declarations, for Node ≥ 22.18, without requiring the site's dependencies (Astro, React, Tailwind) at runtime for server-side `render()`.
+- **Not a submodule.** A submodule tracks a moving branch, has no useful semver and complicates CI. A versioned package is the contract the service can pin and upgrade deliberately.
+
+### 14.2 Semver
+
+Until 1.0 (the package is `0.1.0` today), a minor may be breaking. 1.0 is cut when this contract is implemented (library-only publish, the exports below, journal checks removed from the public API). After 1.0:
+
+| Bump | When |
+|---|---|
+| **Major** | Breaking change to `render()` (arguments or `RenderResult` shape), to `SourceMap.version` or to the run invariant of section 5.3, to `normalizeSource`, to an exported loader's signature, or removal of a listed export |
+| **Minor** | New optional `RenderOptions`, new exports, new backward-compatible source-map fields (without bumping `SourceMap.version`), a file-reader form of the loaders (section 13, item 3) |
+| **Patch** | Bug fixes that preserve observed behaviour |
+
+The service declares a range (`^1.0.0` after 1.0) and pins in the lockfile. A breaking change of the reader is adopted by a deliberate upgrade in `book-annotator`.
+
+### 14.3 `render()` API
+
+```ts
+function render(markdown: string, opts?: RenderOptions): RenderResult
+```
+
+`RenderOptions` (all optional): `path`, `glossary`, `glossaryHref`, `glossaryState`, `density`, `resolveLink`, `crossref`, `callouts`, `isGlossaryPage`.
+
+`RenderResult`: `{ html, sourceMap, source, title, headings, anchors, glossaryLinks, definitions, crossrefs }`. `source` is the normalised Markdown (section 5.1) that positions refer to. `html` contains annotatable leaf blocks with `data-sid` (section 5.2). The function is pure: no disk access, runnable in Node and in the browser.
+
+Also exported: `buildMatchers`, `DEFAULT_CALLOUTS`.
+
+### 14.4 Source map format
+
+Normative description: section 5.3. Summary of the contract the service relies on:
+
+- `SourceMap.version` is `1`; `unit` is `"utf16"` (the annotation SPEC counts code points: use `renderedRangeToSource`, which also returns `startCp` / `endCp`).
+- Each block has `sid`, `tag`, `start`, `end`, `length`, `runs` where a run is `[blockOffset, srcStart, len]`.
+- Invariant: for every run `[o, s, l]`, `block.textContent.slice(o, o + l) === source.slice(s, s + l)`, and `block.textContent.length === length`.
+- Conversions, exported: `renderedRangeToSource`, `sourceRangeToRendered`, `blockOffsetToSource`, `utf16ToCodePoint`, `codePointToUtf16`, `alignText`.
+- Client helpers, exported as `@jrcligny/reader/anchor` (name to match the package): `rangeToBlockOffsets`, `blockOffsetsToRange`, `pointToBlockOffset`.
+- A stored annotation is a **content hunk** (annotation SPEC §5.1). A highlight must locate the hunk in `source` and only then call `sourceRangeToRendered`. The optional `TextPositionSelector` is a hint, never enough on its own.
+
+### 14.5 Exported loaders
+
+These are part of the contract, so the service can build a site model and a category list at a git SHA:
+
+| Export | Role |
+|---|---|
+| `normalizeSource` | LF then NFC (section 5.1) |
+| `listBooks`, `loadBook`, `loadReaderConfig` | `books.yml`, `book.yml`, `reader.yml` |
+| `loadGlossary`, `parseGlossaryMarkdown`, `enrichEntries` | Glossary |
+| `getCategories`, `resolveCategories`, `loadBaseCategories`, `loadBookCategories`, `PROTECTED_CATEGORIES` | Category lists (section 4.5, 4.6). `loadBookCategories` is exported from `src/categories.ts` today but **not** from `src/index.ts`; adding it to the public entry is a prerequisite of 1.0 |
+| `buildSiteModel` | URLs, navigation, tooltips, rendered pieces |
+| Types from `src/types.ts` | `Book`, `Chapter`, `Category`, `GlossaryEntry`, … |
+
+Today every loader takes a root directory. The service can call them on a `git archive` extract. A file-reader parameter (or `resolveCategories` on parsed YAML) is a planned additive change (section 13, item 3) and will be a minor bump.
+
+**Not in the contract** (do not export from the published entry, or drop them): `checkAnnotationCategories`, `runChecks`, `compareBookWithReadme`, and the CLI. They belong to this repository's CI. Annotation UI islands (section 12.4) are not part of the library package; they may be built in the service on top of this API.
+
+### 14.6 Event schema
+
+The event JSON Schema is not part of this package. It stays in `docs/annotations/` of this repository until `book-annotator` exists, then it moves there (annotation SPEC §3.5).
