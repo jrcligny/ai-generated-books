@@ -1,0 +1,356 @@
+# Book glossary: source of truth. Entry content stays in the book language (French).
+# 23-glossaire.md is generated from this file: npm --prefix tools/reader run gen-glossary
+# Renderer fields: forms (variants), aliases (case-sensitive names), case_sensitive,
+# link (auto: first occurrence per chapter; first: first occurrence in the book; never), see (cross-reference).
+# Schema: tools/reader/SPEC.md, section "glossary.yml".
+schema: 1
+file: 23-glossaire.md
+preamble: |
+  # Glossaire français-anglais
+
+  Le Tableau G-1 rassemble les termes introduits en italique dans les parties I et II, avec l'anglais et le chapitre de la première occurrence. Les parties suivantes ajouteront leurs entrées.
+
+  *Tableau G-1. Termes des parties I et II*
+header:
+  - Terme français
+  - Terme anglais
+  - Définition
+  - Chapitre
+entries:
+  - id: apprentissage-automatique
+    term: apprentissage automatique
+    en: "*machine learning*"
+    definition: Ajustement des paramètres d'un modèle à partir d'exemples
+    introduced: "1"
+  - id: apprentissage-auto-supervisé
+    term: apprentissage auto-supervisé
+    en: "*self-supervised learning*"
+    definition: Cible fabriquée à partir de l'entrée, sans annotation
+    introduced: "1"
+  - id: apprentissage-non-supervisé
+    term: apprentissage non supervisé
+    en: "*unsupervised learning*"
+    definition: Recherche d'une structure sans cible
+    introduced: "1"
+  - id: apprentissage-par-renforcement
+    term: apprentissage par renforcement
+    en: "*reinforcement learning*"
+    definition: Ajustement d'une politique à partir d'une récompense. Développé aux chapitres 20 à 24
+    introduced: "1"
+  - id: apprentissage-supervisé
+    term: apprentissage supervisé
+    en: "*supervised learning*"
+    definition: Apprentissage d'une fonction des variables vers une cible
+    introduced: "1"
+  - id: arrêt-anticipé
+    term: arrêt anticipé
+    en: "*early stopping*"
+    definition: Arrêt de la descente à l'époque où la validation est la meilleure
+    introduced: "8"
+  - id: biais
+    term: biais
+    en: "*bias*"
+    definition: Erreur due à une forme trop pauvre pour la relation. Distinct du biais entre groupes
+    introduced: "5"
+  - id: cible
+    term: cible
+    en: "*target*"
+    definition: Réponse que le modèle doit produire
+    introduced: "1"
+    forms:
+      - cibles
+    link: first
+  - id: classification
+    term: classification
+    en: "*classification*"
+    definition: Prédiction d'une classe
+    introduced: "1"
+  - id: coefficient
+    term: coefficient
+    en: "*weight*"
+    definition: Facteur d'une variable dans la somme pondérée
+    introduced: "2"
+    forms:
+      - coefficients
+  - id: courbe-dapprentissage
+    term: courbe d'apprentissage
+    en: "*learning curve*"
+    definition: Erreurs d'entraînement et de cas nouveaux, selon la taille du jeu
+    introduced: "5"
+    forms:
+      - courbes d'apprentissage
+  - id: courbe-précision-rappel
+    term: courbe précision-rappel
+    en: "*precision-recall curve*"
+    definition: Précision contre rappel quand le seuil parcourt les scores
+    introduced: "7"
+  - id: courbe-roc
+    term: courbe ROC
+    en: "*ROC curve*"
+    definition: Rappel contre taux de faux positifs quand le seuil parcourt les scores
+    introduced: "7"
+  - id: coût
+    term: coût
+    en: "*loss*"
+    definition: Mesure de ce que le modèle est puni d'avoir raté
+    introduced: "3"
+    forms:
+      - coûts
+    link: first
+  - id: décalage
+    term: décalage
+    en: "*intercept*"
+    definition: Prédiction quand toutes les variables valent zéro
+    introduced: "2"
+  - id: descente-de-gradient
+    term: descente de gradient
+    en: "*gradient descent*"
+    definition: Suite de pas dans le sens opposé à la pente du coût
+    introduced: "3"
+  - id: descente-de-gradient-stochastique
+    term: descente de gradient stochastique
+    en: "*stochastic gradient descent*"
+    definition: Descente dont chaque pas estime la pente sur un seul exemple
+    introduced: "3"
+  - id: encodage-one-hot
+    term: encodage one-hot
+    en: "*one-hot encoding*"
+    definition: Une colonne par modalité, valant 1 si l'exemple la porte
+    introduced: "4"
+  - id: ensemble-dentraînement
+    term: ensemble d'entraînement
+    en: "*training set*"
+    definition: Lignes qui ajustent les paramètres
+    introduced: "7"
+  - id: ensemble-de-test
+    term: ensemble de test
+    en: "*test set*"
+    definition: Lignes tenues jusqu'à la mesure finale
+    introduced: "7"
+  - id: ensemble-de-validation
+    term: ensemble de validation
+    en: "*validation set*"
+    definition: Lignes qui servent aux choix autres que les paramètres
+    introduced: "7"
+  - id: époque
+    term: époque
+    en: "*epoch*"
+    definition: Un passage sur l'ensemble du jeu d'entraînement
+    introduced: "3"
+    forms:
+      - époques
+  - id: erreur-quadratique-moyenne
+    term: erreur quadratique moyenne
+    en: "*mean squared error*"
+    definition: Moyenne des carrés des écarts entre prédiction et cible
+    introduced: "3"
+  - id: exemple
+    term: exemple
+    en: "*example*"
+    definition: Une situation passée, décrite par des variables et, s'il y a lieu, une cible
+    introduced: "1"
+    forms:
+      - exemples
+    link: first
+  - id: f1
+    term: F1
+    en: "*F1 score*"
+    definition: Moyenne harmonique de la précision et du rappel
+    introduced: "7"
+    case_sensitive: true
+  - id: faux-négatif
+    term: faux négatif
+    en: "*false negative*"
+    definition: Cas positif annoncé négatif
+    introduced: "7"
+  - id: faux-positif
+    term: faux positif
+    en: "*false positive*"
+    definition: Cas négatif annoncé positif
+    introduced: "7"
+    forms:
+      - faux positifs
+  - id: forme-close
+    term: forme close
+    en: "*closed form*"
+    definition: Solution calculée directement, sans recherche itérative
+    introduced: "2"
+  - id: frontière-de-décision
+    term: frontière de décision
+    en: "*decision boundary*"
+    definition: Lieu où le score égale le seuil de décision
+    introduced: "6"
+  - id: fuite
+    term: fuite
+    en: "*leakage*"
+    definition: Information utilisée à l'entraînement qui n'existera pas au moment de prédire
+    introduced: "1"
+  - id: généralisation
+    term: généralisation
+    en: "*generalization*"
+    definition: Qualité d'une prédiction sur un exemple que le modèle n'a pas vu
+    introduced: "1"
+  - id: gradient
+    term: gradient
+    en: "*gradient*"
+    definition: Pente du coût par rapport aux paramètres
+    introduced: "3"
+  - id: imputation
+    term: imputation
+    en: "*imputation*"
+    definition: Remplacement d'une case vide par une valeur apprise sur l'entraînement
+    introduced: "4"
+  - id: logit
+    term: logit
+    en: "*logit*"
+    definition: Somme pondérée associée à une classe, avant sigmoïde ou softmax
+    introduced: "6"
+    forms:
+      - logits
+  - id: lot
+    term: lot
+    en: "*batch*"
+    definition: Ensemble de tous les exemples servant à estimer une pente
+    introduced: "3"
+    link: first
+  - id: matrice-de-confusion
+    term: matrice de confusion
+    en: "*confusion matrix*"
+    definition: Comptes des quatre issues d'une classification à deux classes
+    introduced: "7"
+  - id: mini-lot
+    term: mini-lot
+    en: "*mini-batch*"
+    definition: Sous-ensemble d'exemples servant à estimer une pente
+    introduced: "3"
+    forms:
+      - mini-lots
+  - id: modèle
+    term: modèle
+    en: "*model*"
+    definition: Fonction dont les paramètres ont été ajustés sur des exemples
+    introduced: "1"
+    forms:
+      - modèles
+    link: first
+  - id: paramètre
+    term: paramètre
+    en: "*parameter*"
+    definition: Nombre que l'entraînement ajuste
+    introduced: "1"
+    forms:
+      - paramètres
+  - id: pas-dapprentissage
+    term: pas d'apprentissage
+    en: "*learning rate*"
+    definition: Longueur du pas de descente
+    introduced: "3"
+  - id: pénalité
+    term: pénalité
+    en: "*penalty*"
+    definition: Terme ajouté au coût pour freiner les coefficients
+    introduced: "8"
+  - id: perte-logarithmique
+    term: perte logarithmique
+    en: "*log loss*"
+    definition: Coût d'une probabilité annoncée pour une classe, sévère si la confiance est fausse
+    introduced: "6"
+  - id: précision
+    term: précision
+    en: "*precision*"
+    definition: Part de vrais positifs parmi les cas annoncés positifs
+    introduced: "7"
+  - id: prédiction
+    term: prédiction
+    en: "*prediction*"
+    definition: Valeur produite par le modèle pour un exemple
+    introduced: "1"
+    forms:
+      - prédictions
+    link: first
+  - id: rappel
+    term: rappel
+    en: "*recall*"
+    definition: Part des positifs réels que le modèle a retrouvés
+    introduced: "7"
+  - id: régression
+    term: régression
+    en: "*regression*"
+    definition: Prédiction d'une grandeur
+    introduced: "1"
+  - id: régression-linéaire
+    term: régression linéaire
+    en: "*linear regression*"
+    definition: Modèle dont la prédiction est une somme pondérée, plus un décalage
+    introduced: "2"
+  - id: régression-logistique
+    term: régression logistique
+    en: "*logistic regression*"
+    definition: Somme pondérée passée dans une sigmoïde, pour une classe
+    introduced: "6"
+  - id: régression-polynomiale
+    term: régression polynomiale
+    en: "*polynomial regression*"
+    definition: Régression linéaire sur les puissances d'une variable
+    introduced: "5"
+  - id: régularisation
+    term: régularisation
+    en: "*regularization*"
+    definition: "Frein sur la liberté du modèle : pénalité ou arrêt"
+    introduced: "8"
+  - id: régularisation-l1
+    term: régularisation L1
+    en: "*lasso*"
+    definition: Pénalité sur la somme des valeurs absolues des coefficients
+    introduced: "8"
+  - id: régularisation-l2
+    term: régularisation L2
+    en: "*ridge*"
+    definition: Pénalité sur la somme des carrés des coefficients
+    introduced: "8"
+  - id: sigmoïde
+    term: sigmoïde
+    en: "*sigmoid*"
+    definition: Fonction qui ramène une somme dans l'intervalle entre 0 et 1
+    introduced: "6"
+  - id: softmax
+    term: softmax
+    en: "*softmax*"
+    definition: Transformation de plusieurs logits en probabilités de somme 1
+    introduced: "6"
+  - id: sous-apprentissage
+    term: sous-apprentissage
+    en: "*underfitting*"
+    definition: Erreurs hautes des deux côtés, forme trop pauvre
+    introduced: "5"
+  - id: standardisation
+    term: standardisation
+    en: "*standardization*"
+    definition: Centrage et réduction par la moyenne et l'écart-type de l'entraînement
+    introduced: "4"
+  - id: surapprentissage
+    term: surapprentissage
+    en: "*overfitting*"
+    definition: Erreur d'entraînement basse et erreur sur des cas nouveaux haute
+    introduced: "5"
+  - id: température
+    term: température
+    en: "*temperature*"
+    definition: Diviseur des logits avant le softmax, qui concentre ou aplatit
+    introduced: "6"
+    forms:
+      - températures
+  - id: variable
+    term: variable
+    en: "*feature*"
+    definition: Information décrivant un exemple, lue par le modèle
+    introduced: "1"
+    forms:
+      - variables
+    link: first
+  - id: variance
+    term: variance
+    en: "*variance*"
+    definition: Part de l'erreur due à une forme trop sensible au jeu vu
+    introduced: "5"
+postamble: ""

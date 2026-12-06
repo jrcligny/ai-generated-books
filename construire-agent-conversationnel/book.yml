@@ -1,0 +1,156 @@
+# Book structure read by the reader (tools/reader). Schema: tools/reader/SPEC.md, section "book.yml".
+# Generated from README.md; `npm run check` verifies both stay consistent (files, titles, statuses, order).
+# id: stable URL slug; status: written | planned; aliases: former file names. Titles stay in the book language.
+caption_style: dash
+parts:
+  - id: front-matter
+    title: null
+    chapters:
+      - id: preface
+        file: 00-preface.md
+        title: Préface
+        status: written
+  - id: part-1
+    title: "Partie I — Fondations : du modèle à l'assistant outillé"
+    chapters:
+      - id: part-1
+        file: 01-partie1.md
+        number: 1
+        title: Ouverture de la partie I
+        status: written
+      - id: chapter-1
+        file: 02-ch01.md
+        number: 1
+        title: Chapitre 1 — L'IA générative dans le paysage de l'IA
+        status: written
+      - id: chapter-2
+        file: 03-ch02.md
+        number: 2
+        title: Chapitre 2 — Comment un grand modèle de langage génère du texte
+        status: written
+      - id: chapter-3
+        file: 04-ch03.md
+        number: 3
+        title: "Chapitre 3 — Du modèle à l'assistant : rôles, consignes et harness"
+        status: written
+      - id: chapter-4
+        file: 05-ch04.md
+        number: 4
+        title: "Chapitre 4 — Les outils : quand le modèle demande à agir"
+        status: written
+  - id: part-2
+    title: "Partie II — Agir : la boucle, les outils et le droit d'agir"
+    chapters:
+      - id: part-2
+        file: 06-partie2.md
+        number: 2
+        title: Ouverture de la partie II
+        status: written
+      - id: chapter-5
+        file: 07-ch05.md
+        number: 5
+        title: "Chapitre 5 — La boucle agentique : quand le modèle décide de l'étape suivante"
+        status: written
+      - id: chapter-6
+        file: 08-ch06.md
+        number: 6
+        title: "Chapitre 6 — Des outils écrits pour un modèle : contrat, erreurs et protocole MCP"
+        status: written
+      - id: chapter-7
+        file: 09-ch07.md
+        number: 7
+        title: "Chapitre 7 — Le droit d'agir : identité, validation humaine et confinement"
+        status: written
+  - id: part-3
+    title: Partie III — Garder le contexte utile
+    chapters:
+      - id: part-3
+        file: 10-partie3.md
+        number: 3
+        title: Ouverture de la partie III
+        status: written
+      - id: chapter-8
+        file: 11-ch08.md
+        number: 8
+        title: "Chapitre 8 — Garder le fil : mémoire de travail et état de conversation"
+        status: written
+      - id: chapter-9
+        file: 12-ch09.md
+        number: 9
+        title: "Chapitre 9 — Doser : la divulgation progressive du contexte"
+        status: written
+      - id: chapter-10
+        file: 13-ch10.md
+        number: 10
+        title: "Chapitre 10 — Alléger : la compaction du contexte"
+        status: written
+  - id: part-4
+    title: Partie IV — Ce que l'agent lit
+    chapters:
+      - id: part-4
+        file: 14-partie4.md
+        number: 4
+        title: Ouverture de la partie IV
+        status: written
+      - id: chapter-11
+        file: 15-ch11.md
+        number: 11
+        title: "Chapitre 11 — Se souvenir : la mémoire d'une conversation à l'autre"
+        status: written
+      - id: chapter-12
+        file: 16-ch12.md
+        number: 12
+        title: "Chapitre 12 — Savoir : répondre à partir de documents"
+        status: written
+      - id: chapter-13
+        file: 17-ch13.md
+        number: 13
+        title: "Chapitre 13 — Savoir faire : des procédures chargées à la demande"
+        status: written
+      - id: chapter-14
+        file: 18-ch14.md
+        number: 14
+        title: "Chapitre 14 — Lire sans obéir : se défendre contre l'injection de prompt"
+        status: written
+  - id: part-5
+    title: Partie V — Éprouver et maintenir
+    chapters:
+      - id: part-5
+        file: 19-partie5.md
+        number: 5
+        title: Ouverture de la partie V
+        status: written
+      - id: chapter-15
+        file: 20-ch15.md
+        number: 15
+        title: "Chapitre 15 — Mesurer un système non déterministe : observer et évaluer"
+        status: written
+      - id: chapter-16
+        file: 21-ch16.md
+        number: 16
+        title: Chapitre 16 — Tenir quand une dépendance fait défaut
+        status: written
+      - id: chapter-17
+        file: 22-ch17.md
+        number: 17
+        title: Chapitre 17 — Construire le harness avec un agent de programmation
+        status: written
+  - id: conclusion
+    title: Conclusion
+    chapters:
+      - id: conclusion
+        file: 23-conclusion.md
+        title: Conclusion — Ce qui tient quand les modèles changent
+        status: written
+  - id: back-matter
+    title: Annexe et glossaire
+    chapters:
+      - id: appendix-a
+        file: 24-annexe-ateliers.md
+        number: A
+        title: Annexe A — Réaliser les ateliers
+        status: written
+      - id: glossary
+        file: 25-glossaire.md
+        title: Glossaire français-anglais
+        status: written

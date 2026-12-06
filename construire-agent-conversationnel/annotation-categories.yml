@@ -1,0 +1,12 @@
+# Annotation categories of this book: base list (annotations/categories.base.yml) + changes.
+# Rules: docs/annotations/SPEC.md §6.1. Initial proposal, to be validated.
+extends: base
+add:
+  - id: workshop
+    label: Workshop
+    label_fr: Atelier
+    color: "#0d9488"
+    default_action: verify
+    description: Gap between the chapter and the workshop of the companion repository (brief, decision, tests)
+remove: []
+override: {}
