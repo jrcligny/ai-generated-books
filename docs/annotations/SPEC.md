@@ -21,7 +21,8 @@ The books in this repository are AI-generated. Human review produces remarks on 
 3. Each remark carries a **category** from the book's closed list of categories (section 6.1).
 4. A resolved remark records the **SHA of the commit** that addresses it.
 5. Whenever a chapter changes, a **CI check** verifies that the remarks still open point to valid text.
-6. Open remarks can be handed as-is to an AI that rewrites the text, then verified, without the AI editing outside the annotated passages.
+6. If the passage of an unresolved annotation has been rewritten, a **human** is asked whether to keep, modify or resolve the annotation (section 9.7). CI lists the cases and blocks the merge until every one has been triaged; it never decides on its own.
+7. Open remarks can be handed as-is to an AI that rewrites the text, then verified, without the AI editing outside the annotated passages.
 
 ### 1.1 Out of scope
 
@@ -40,6 +41,8 @@ The books in this repository are AI-generated. Human review produces remarks on 
 | Anchor | What ties an annotation to its text: exact quote, context, indicative position, heading path, `base_sha` |
 | `base_sha` | Commit at which the anchor was last placed or re-anchored |
 | Batch | Set of annotations sent together to the AI for one rewrite |
+| Zone | The Markdown extent an annotation covers: the enclosing block or blocks for a passage, the section, the chapter or the book |
+| Triage | Human choice, on an unresolved annotation whose passage changed, to keep, modify or resolve it (section 9.7) |
 | Resolved category list | Categories available in one book: the base list modified by the book's file (section 6.1) |
 
 ## 3. File layout
@@ -110,7 +113,7 @@ Humans do not write these lines by hand: the tool produces them (section 13). Ru
 | `schema_version` | `"1.0"` | Schema version. An incompatible change bumps the major version. |
 | `event_id` | ULID | Unique in the repository, monotonic per author. Provides a total order. |
 | `annotation_id` | ULID | Annotation concerned. For `created`, equal to `event_id`. |
-| `type` | enum | `created`, `commented`, `reanchored`, `status_changed`, `resolved`, `reopened`, `resolution_recorded` |
+| `type` | enum | `created`, `commented`, `reanchored`, `status_changed`, `resolved`, `reopened`, `resolution_recorded`, `triaged` |
 | `ts` | date-time | RFC 3339 in UTC (`Z`). Informational: `event_id` defines the order. |
 | `actor` | object | `{kind: human|ai|ci, id, model?}`. `model` is required when `kind = ai`. |
 
@@ -120,15 +123,16 @@ Humans do not write these lines by hand: the tool produces them (section 13). Ru
 |---|---|---|
 | `created` | Human or AI | `base_sha`, `scope`, `target` or `targets`, `category`, `action`, `severity`, `body`, and optionally `acceptance_criteria`, `suggested_text`, `style_rule`, `tags`, `supersedes` |
 | `commented` | Human or AI | `body`, and optionally `reply_to` (event_id), `verdict`, `batch_id`, `commit_sha` |
-| `reanchored` | CI, tool or human | `base_sha`, `anchor_state` (`exact`, `drifted`, `orphaned`), `method`, `score`, `target` (except `orphaned`), `previous_base_sha`, `target_index` (cross_chapter) |
+| `reanchored` | CI, tool or human | `base_sha`, `anchor_state` (`exact`, `drifted`, `orphaned`), `method`, `score`, `target` (except `orphaned`), `previous_base_sha`, `needs_triage`, `surrounding`, `triage_skip`, `target_index` (cross_chapter) |
 | `status_changed` | Tool or human | `from`, `to` (`open`, `in_progress`), `reason`, `batch_id` |
 | `resolved` | **Human** | `resolution_type`, `resolved_in_sha` (SHA or `pending`), `pr`, `duplicate_of`, `note` |
 | `reopened` | Human | `reason` |
 | `resolution_recorded` | CI | `resolved_event_id`, `resolved_in_sha`, `method`, `pr` |
+| `triaged` | **Human** | `decision` (`keep`, `modify`, `resolve`); for `keep` and `modify`, `base_sha` and (for `keep`, always) `target`; for `modify`, any of `body`, `category`, `action`, `severity`, `acceptance_criteria`, `suggested_text`, `style_rule`, `tags`; for `resolve`, the same fields as `resolved` |
 
 `resolution_recorded` records the SHA of a resolution made before merge (section 8).
 
-There is no event that changes the category of an existing annotation. To recategorize, resolve the annotation as `duplicate` of a new one created with the right category (see question 8 in section 14).
+A `triaged` event with `decision: modify` may change `category`, `action`, `severity` or `body` of an annotation that needs triage (section 9.7). There is still no general recategorize event outside triage (question 8 in section 14).
 
 ## 5. Anchoring
 
@@ -303,14 +307,15 @@ Every event carries its `actor`. An annotation may be created by an AI reviewer 
 
 ## 7. Lifecycle and projection
 
-### 7.1 Two state dimensions
+### 7.1 Three state dimensions
 
 | Dimension | Values | Written by |
 |---|---|---|
-| `status` | `open`, `in_progress`, `resolved` | `created` (→ open), `status_changed`, `resolved`, `reopened` (→ open) |
-| `anchor_state` | `exact`, `drifted`, `orphaned` | `created` (→ exact), `reanchored` |
+| `status` | `open`, `in_progress`, `resolved` | `created` (→ open), `status_changed`, `resolved`, `triaged` (resolve), `reopened` (→ open) |
+| `anchor_state` | `exact`, `drifted`, `orphaned` | `created` (→ exact), `reanchored`, `triaged` (keep or modify → exact) |
+| `triage` | `none`, `needed` | `created` (→ none), `reanchored` (`needs_triage` true → needed, false → none), `triaged` (→ none), `resolved` (→ none) |
 
-Keeping them separate avoids losing "in progress" when an anchor drifts, and the reverse.
+Keeping `status` and `anchor_state` separate avoids losing "in progress" when an anchor drifts, and the reverse. `triage` is a third dimension so a passage change can demand a human decision without closing the remark or inventing a fourth `status`.
 
 ### 7.2 Allowed transitions
 
@@ -319,12 +324,23 @@ Keeping them separate avoids losing "in progress" when an anchor drifts, and the
 | `open` | `status_changed` | `in_progress` |
 | `in_progress` | `status_changed` | `open` |
 | `open` or `in_progress` | `resolved` | `resolved` |
+| `open` or `in_progress` | `triaged` with `decision: resolve` | `resolved` |
 | `resolved` | `reopened` | `open` |
 
-- `resolved` is only accepted from a `human` actor. An AI comments and proposes; it does not close.
-- `reopened` is only accepted on a `resolved` annotation.
-- `status_changed` is only accepted if `from` equals the current status.
+Triage dimension:
+
+| From | Event | To |
+|---|---|---|
+| `none` | `reanchored` with `needs_triage: true` | `needed` |
+| `needed` or `none` | `reanchored` with `needs_triage: false` | `none` |
+| `needed` | `triaged` with `decision: keep` or `modify` | `none` (status unchanged; `anchor_state` becomes `exact`) |
+| `needed` | `triaged` with `decision: resolve`, or `resolved` | `none`, and `status` becomes `resolved` |
+
+- `resolved` and `triaged` are only accepted from a `human` actor. An AI comments and proposes; it does not close and it does not triage.
+- `reopened` is only accepted on a `resolved` annotation, and sets `triage` to `none`.
+- `status_changed` is only accepted if `from` equals the current status. It is rejected while `triage` is `needed` (the human must triage first).
 - A `reanchored` on a `resolved` annotation is ignored by the projection and reported.
+- A `triaged` event is only accepted when `triage` is `needed`. Confirming a drifted anchor that did not request triage (section 9.8) uses `reanchored` with `method: manual`.
 
 ### 7.3 Projection
 
@@ -332,16 +348,25 @@ Keeping them separate avoids losing "in progress" when an anchor drifts, and the
 for each journal:
   events ← all lines, sorted by event_id
   for each event e, grouped by annotation_id:
-    if e.type == created     : state ← new state(open, exact, target, base_sha)
+    if e.type == created     : state ← new state(open, exact, none, target, base_sha)
     if e.type == commented   : state.thread.append(e)
-    if e.type == reanchored  : if newer_anchor(e, state): state.target, state.base_sha, state.anchor_state ← e
-    if e.type == status_changed : check e.from == state.status ; state.status ← e.to
-    if e.type == resolved    : state.status ← resolved ; state.resolution ← e ; state.resolved_by ← e.actor
-    if e.type == reopened    : state.status ← open ; state.resolution ← null
+    if e.type == reanchored  : if newer_anchor(e, state):
+                                 state.target, state.base_sha, state.anchor_state ← e
+                                 state.triage ← needed if e.needs_triage else none
+    if e.type == status_changed : check state.triage == none and e.from == state.status ; state.status ← e.to
+    if e.type == resolved    : state.status ← resolved ; state.triage ← none ; state.resolution ← e ; state.resolved_by ← e.actor
+    if e.type == triaged     : check state.triage == needed and e.actor.kind == human
+                               if e.decision in {keep, modify}:
+                                 state.triage ← none ; state.anchor_state ← exact
+                                 if e.target: state.target, state.base_sha ← e
+                                 if e.decision == modify: apply any of body, category, action, severity, …
+                               if e.decision == resolve:
+                                 state.status ← resolved ; state.triage ← none ; state.resolution ← e ; state.resolved_by ← e.actor
+    if e.type == reopened    : state.status ← open ; state.triage ← none ; state.resolution ← null
     if e.type == resolution_recorded : state.resolution.resolved_in_sha ← e.resolved_in_sha
 ```
 
-`resolved_by` is not a stored field: it is the `actor` of the `resolved` event.
+`resolved_by` is not a stored field: it is the `actor` of the `resolved` event, or of the `triaged` event with `decision: resolve`.
 
 ### 7.4 Concurrency between branches
 
@@ -350,6 +375,8 @@ After a `union` merge, two branches may have appended conflicting events:
 - **Two `reanchored`** for the same annotation: keep the one whose `base_sha` is the most recent ancestor of HEAD (`git merge-base --is-ancestor`). A `base_sha` missing from history (rewritten branch) is ignored. CI then appends a re-anchoring at HEAD, which settles it.
 - **Two status changes**: `event_id` order applies. If a `status_changed` becomes invalid (its `from` no longer matches), the projection ignores it and CI emits a warning.
 - **`resolved` and `commented`**: compatible; the comment joins the thread of a resolved annotation.
+- **Two `triaged` events**, or a `triaged` and a `resolved`, for the same annotation: `event_id` order applies. The later decision wins, and CI emits a warning.
+
 
 ## 8. Resolution and commit SHA
 
@@ -360,10 +387,10 @@ We would like to record the resolution in the commit that fixes the text. But a 
 ### 8.2 Chosen approach: `pending`, completed after merge
 
 1. The fix is made on a branch (by the AI or by hand).
-2. After reviewing the diff, the human resolves in the same pull request: `resolved` with `resolved_in_sha: "pending"` and `pr: <number>`.
-3. When merged into `main`, the post-merge job (section 10.6) finds each `pending` resolution in that push and appends a `resolution_recorded` event with:
+2. After reviewing the diff, the human resolves in the same pull request: a `resolved` event, or a `triaged` event with `decision: resolve` (section 9.7), with `resolved_in_sha: "pending"` and `pr: <number>`.
+3. When merged into `main`, the post-merge job (section 10.6) finds each `pending` resolution in that push (`resolved`, or `triaged` with `decision: resolve`) and appends a `resolution_recorded` event with:
    - `method: pr_merge_commit`: the SHA of the pull request's merge commit (`merge_commit_sha` in the GitHub API), i.e. the squash commit that contains both the fix and the resolution
-   - `method: blame` as a fallback (direct push to `main`, no pull request): the `main` commit that introduced the `resolved` line, found with `git blame` on the journal
+   - `method: blame` as a fallback (direct push to `main`, no pull request): the `main` commit that introduced the `resolved` or `triaged` line, found with `git blame` on the journal
 4. The projection then exposes a real SHA. A `pending` resolution older than 7 days on `main` triggers a warning.
 
 Why this approach: it works with any merge mode (squash, rebase, merge commit) and for a direct commit to `main`. The recorded SHA is always a `main` commit that contains both the fix and the decision. It asks no special discipline from the human.
@@ -422,7 +449,7 @@ Inputs: the anchor (`exact`, `prefix`, `suffix`, `start`, `end`, `heading_path`,
    - Best score ≥ `FUZZY_ACCEPT`: `drifted`, `method: fuzzy`, `score`, target = best candidate.
 8. **Otherwise**: `orphaned`, no target.
 
-Re-anchoring never turns `drifted` into `exact` by itself. A human confirms the candidate (`reanchored`, `method: manual`, `anchor_state: exact`), picks another anchor, or resolves the annotation as `obsolete`.
+Re-anchoring never turns `drifted` into `exact` by itself, whatever the score. A `drifted` or `orphaned` result, and an `exact` result whose surrounding zone changed, request human triage (section 9.7). The human's `triaged` event is what promotes the anchor to `exact` or closes the annotation. The only time a human confirms a drift with `reanchored` (`method: manual`) rather than `triaged` is when triage was not requested (section 9.8).
 
 ### 9.4 Duplicate quote
 
@@ -437,16 +464,96 @@ At creation, the tool refuses an ambiguous anchor: if `exact + prefix + suffix` 
 
 ### 9.5 Section, chapter, book
 
-- **`section`**: look for the last heading of `heading_path` at HEAD under the same parent headings. Found unchanged: `exact`. Found with a close heading (`sim ≥ FUZZY_ACCEPT`, same level, same parent): `drifted`. Otherwise: `orphaned`.
-- **`chapter`**: `exact` as long as the file exists (after a possible rename).
-- **`book`**: `exact` as long as the book folder exists.
-- **`cross_chapter`**: each target is re-anchored on its own, and the event carries `target_index`. The overall state is the worst of the targets' states.
+- **`section`**: look for the last heading of `heading_path` at HEAD under the same parent headings. Found unchanged: `exact`. Found with a close heading (`sim ≥ FUZZY_ACCEPT`, same level, same parent): `drifted`. Otherwise: `orphaned`. Then compare the section body (section 9.7).
+- **`chapter`**: `exact` as long as the file exists (after a possible rename). Then compare the file (section 9.7).
+- **`book`**: `exact` as long as the book folder exists. Then compare the book's Markdown files (section 9.7).
+- **`cross_chapter`**: each target is re-anchored on its own, and the event carries `target_index`. The overall `anchor_state` is the worst of the targets' states. `needs_triage` is true if any target needs it.
 
 ### 9.6 Rename and deletion
 
 - **Rename.** `git diff --name-status -M50% <base_sha> HEAD -- <source>` (the equivalent of `git log --follow` over a range). The `aliases` of a piece in `<book>/book.yml` (former file names, reader SPEC §3) provide a second hint. If the source is renamed, the journal `.annotations/<old>.jsonl` must be renamed in the same commit: the tool does it (`git mv`), and CI fails if a source is renamed without its journal. The first re-anchoring after a rename carries `method: rename` and the new `source`, then algorithm 9.3 applies to the content.
 - **Deletion.** All open annotations of the source become `orphaned` (`method: deleted`). The journal stays in place until all of them are resolved (`obsolete`) or re-created elsewhere with `supersedes`. A journal without a source whose annotations are all resolved may be deleted: this is the only allowed file deletion.
 - **Merging or splitting chapters.** No special handling: annotations whose text moved to another file become `orphaned` and are re-created in the right journal with `supersedes`. The tool offers the re-creation when it finds the exact quote in another file of the same book.
+
+### 9.7 Human triage when a passage changes
+
+An annotation stays tied to a specific passage. If that passage is rewritten and the annotation is not resolved, a human must choose whether to keep it, modify it or mark it resolved. The choice is never inferred from a re-anchoring score, even a perfect one.
+
+#### When triage is requested
+
+After sections 9.3–9.6 have produced an `anchor_state` and a proposed `target` (if any), compute the annotation's **zone** at `base_sha` and at HEAD, using the same definition as section 11.1:
+
+- `passage`: the Markdown block or blocks (paragraph, list item, callout, code block) that contain the quote
+- `section`: from the heading to the next heading of the same or a higher level
+- `chapter`: the whole file
+- `book`: every Markdown source of the book
+- `cross_chapter`: the union of the targets' zones
+
+Compare the two zones after the whitespace normalization of step 6 in section 9.3 (runs of spaces, line breaks and leading `> ` collapsed). `surrounding` is `changed` if the zone text outside the `exact` quote (for a passage) or the whole zone (for a wider scope) differs; otherwise it is `unchanged`. A rewrap or typographic spacing change alone does not request triage.
+
+For an `open` or `in_progress` annotation, the `reanchored` event sets `needs_triage: true` when:
+
+- `anchor_state` is `drifted` or `orphaned`, or
+- `surrounding` is `changed`
+
+unless the exception of section 9.8 applies.
+
+Otherwise `needs_triage` is `false`. An `exact` re-match whose zone is unchanged only updates offsets, prefix, suffix and `heading_path`; no question is asked.
+
+The projection then has `triage: needed`. Nothing else changes automatically: the status stays `open` or `in_progress`, and a `drifted` anchor stays `drifted` until a human decides.
+
+#### The three choices
+
+Only a `human` actor may append a `triaged` event, and only while `triage` is `needed`. The three decisions are:
+
+| `decision` | Effect | Fields |
+|---|---|---|
+| `keep` | The remark still applies to the new passage. The human confirms the proposed selector or adjusts it. `status` is unchanged. `anchor_state` becomes `exact`. `triage` becomes `none`. | `base_sha`, `target` (required) |
+| `modify` | Same re-anchoring as `keep` (if a `target` is given; required when the current `anchor_state` is not already `exact`), and in the same event the human may change `body`, `category`, `action`, `severity`, `acceptance_criteria`, `suggested_text`, `style_rule` or `tags`. `status` is unchanged. `anchor_state` becomes `exact`. | `base_sha`, plus `target` and/or at least one of those fields |
+| `resolve` | The remark is closed. `status` becomes `resolved`, `triage` becomes `none`. `resolved_in_sha` is the commit that rewrote the passage, or `"pending"` plus the pull request number, following section 8.2. | The same fields as a `resolved` event (`resolution_type`, `resolved_in_sha`, …) |
+
+A plain `resolved` event while `triage` is `needed` is also accepted: it has the same effect as `triaged` with `decision: resolve`. Prefer `triaged` so the journal records that the decision answered a triage question.
+
+#### UX: triage queue in the reader (required, not built)
+
+CI cannot ask the question (section 10). The question is asked in the annotation UI, as a **triage queue** in the `tools/reader` reading view. The queue is not built yet; the following is a requirement for it.
+
+- A badge or item in the reader chrome shows how many annotations of the current book (and, on a chapter page, of that chapter) await triage.
+- Opening the queue lists them, most recently re-anchored first. Each row shows the category, severity, a short excerpt of `body`, the `anchor_state`, and, when there is a proposed target, a score.
+- Opening one item shows, side by side or as a diff: the original quote and prefix/suffix at `previous_base_sha`; the proposed passage at HEAD (highlighted in the reading view through `sourceRangeToRendered`); and a diff of the zone. For `orphaned`, there is no proposed highlight, and the human may select a new passage in the page or choose `resolve`.
+- Three explicit actions, not dismissable by closing the panel: **Keep**, **Modify**, **Resolve**. Keep confirms the proposal or lets the human adjust the selection in the page before confirming. Modify opens the fields (category from `/<book>/categories.json`, action, severity, body, …) and the same selector. Resolve opens the resolution form (`fixed`, `wontfix`, `obsolete`, `duplicate`, SHA or `pending` + PR number).
+- Each action appends one `triaged` event and removes the item from the queue. The page cannot be treated as done, and a pull request cannot be merged (section 10.4), while the queue of that branch still has items.
+
+#### CLI fallback
+
+The queue will not exist until the UI is built, and some reviews happen only in a terminal or on a pull request. A CLI fallback is therefore required:
+
+```text
+annot triage                 # list annotations with triage = needed
+                             # (id, file, category, anchor_state, score, old/new excerpts)
+annot triage <id>            # show the zone diff and the proposed target
+annot triage <id> --keep     # confirm the proposed target (or --target-json <file>)
+annot triage <id> --modify [--body …] [--category …] [--severity …] [--target-json <file>]
+annot triage <id> --resolve --type fixed|wontfix|obsolete|duplicate                    --sha <sha>|pending [--pr <n>] [--note …] [--duplicate-of <id>]
+```
+
+`annot triage` with no argument and no sub-flags is an interactive prompt of the three choices for each pending item, one after another. The commands fail if `<id>` is not awaiting triage. They are also linked from the CI pull request comment (section 10.5).
+
+### 9.8 Exception: no triage for the annotation an AI batch just addressed
+
+> **Warning — exception, easy to remove**
+>
+> This exception is a deliberate trade-off and may be dropped. To remove it: delete this section, ignore the `triage_skip` field, and treat every `reanchored` event that would have set `needs_triage: true` as requesting triage, including annotations listed in an `Annotation-Ids` trailer. The rest of section 9.7 and the CI rule stay unchanged.
+
+When the rewrite is the AI edit that addresses **that very annotation**, the writer already recorded a per-annotation `verdict` in a `commented` event (section 11.4), and the human already has a review step for the batch (section 11.6). Asking the same human, on the same change, whether to keep, modify or resolve that annotation would duplicate that review.
+
+The exception applies only if **every** commit between the annotation's `base_sha` and HEAD that touches the annotation's zone carries the trailers `Annotation-Batch` and `Annotation-Ids`, and the annotation's id is in `Annotation-Ids`. If any other commit (a human edit, another batch, or a mixed commit) also touches the zone, triage is requested as usual.
+
+When the exception applies, the `reanchored` event sets `needs_triage: false` and `triage_skip: "ai_batch"`. The merge is not blocked for this annotation. A `drifted` anchor is still not promoted to `exact` automatically.
+
+`annot apply` should, when it can, also append a `reanchored` event with `method: apply`, `anchor_state: exact` and `needs_triage: false`, using the post-edit text (`replace`, or the edited zone) as the new quote. That keeps the annotation usable in a later batch. If apply cannot compute a new exact anchor (for example `action: remove` deleted the passage), it leaves the follow-up to the human review of the batch (section 11.6), still without opening the triage queue.
+
+**Other open annotations whose zone overlaps the rewritten passage still need triage**, even if they sit in the same file or the same paragraph. The exception is per annotation, not per batch or per file.
 
 ## 10. CI check
 
@@ -487,9 +594,9 @@ on:
 2. **Format.** Each line is reserialized (sorted keys, compact, UTF-8) and compared byte for byte with the original.
 3. **Append-only.** See section 10.3.
 4. **Categories.** For each book, resolve the category list (section 6.1). Fail if the book file is invalid, if a protected category is missing, if a `created` event uses a top-level `category` absent from the resolved list, or if a `created` event added since the merge base uses a `deprecated` category. All four checks exist in `tools/reader`: `npm run check -- --base <ref>` (or `READER_BASE_REF`), implemented by `getCategories` and `checkAnnotationCategories`. A `created` line counts as new when it is absent from the multiset of journal lines at `<ref>`, as in section 10.3. Without `--base`, the deprecated check is skipped. The reader workflow (`tools/reader/ci/reader.yml`) passes the merge base on pull requests and the previous commit on pushes to `main`.
-5. **Consistency.** `event_id` unique in the repository; every `annotation_id` refers to a `created`; `created` has `event_id == annotation_id`; valid transitions (section 7.2); `resolved` by a human; `reply_to`, `duplicate_of`, `supersedes` and `resolved_event_id` resolve; journal named after its source, and target inside the journal's source (except `_book.jsonl`); `style_rule` points to an existing heading of `STYLE.md`.
+5. **Consistency.** `event_id` unique in the repository; every `annotation_id` refers to a `created`; `created` has `event_id == annotation_id`; valid transitions (section 7.2); `resolved` and `triaged` by a human; a `triaged` event only when `triage` is `needed`; `reply_to`, `duplicate_of`, `supersedes` and `resolved_event_id` resolve (`resolved_event_id` may point to a `triaged` event with `decision: resolve`); journal named after its source, and target inside the journal's source (except `_book.jsonl`); `style_rule` points to an existing heading of `STYLE.md`; a `category` on `triaged` / `modify` belongs to the book's resolved list.
 6. **SHA.** Every `base_sha` exists in the repository. Every `resolved_in_sha` other than `pending` is an ancestor of `origin/main`.
-7. **Re-anchoring.** Algorithm of section 9 for the open annotations of sources modified between the pull request base and HEAD.
+7. **Re-anchoring and triage.** Algorithm of section 9 for the open and in-progress annotations of sources modified between the pull request base and HEAD. Append `reanchored` events as in section 10.6. Then fail if any annotation still has `triage: needed` (section 9.7). CI never appends a `triaged` event and never answers the three questions.
 8. **Scope guard.** For commits marked as AI rewrites (section 11.7).
 9. **Report and exit.**
 
@@ -513,16 +620,16 @@ Multisets are compared rather than a prefix, because a `union` merge may interle
 | Journal rewritten (line modified or deleted) | Failure |
 | Category absent from the book's resolved list, invalid category file, protected category missing | Failure |
 | New `created` event with a `deprecated` category | Failure |
-| Open annotation `orphaned` | Failure |
-| Invalid transition, `resolved` by an AI, broken reference | Failure |
+| Open or in-progress annotation with `triage: needed` | Failure |
+| Invalid transition, `resolved` or `triaged` by an AI, `triaged` while triage is not needed, broken reference | Failure |
 | Unknown `base_sha`, `resolved_in_sha` not on `main` | Failure |
 | Source renamed without its journal | Failure |
 | Scope guard: overflow beyond tolerance | Failure |
-| Open annotation `drifted` | Warning |
-| `status_changed` ignored after merge | Warning |
+| Open annotation `drifted` or `orphaned` whose triage was skipped under section 9.8 | Warning |
+| `status_changed` ignored after merge; two conflicting `triaged`/`resolved` events | Warning |
 | `pending` resolution older than 7 days on `main` | Warning |
 | Scope guard: overflow within tolerance | Warning |
-| `exact` re-anchoring with updated positions | Info |
+| `exact` re-anchoring with unchanged surrounding (offsets updated, no triage) | Info |
 
 Exit codes of `annot check`:
 
@@ -532,17 +639,17 @@ Exit codes of `annot check`:
 
 ### 10.5 Report
 
-- Markdown summary in `$GITHUB_STEP_SUMMARY`: one row per annotation (id, chapter, category, anchor state, score, before/after excerpt for `drifted`)
-- GitHub annotations on the `.md` line where the target starts, so a `drifted` shows up in the pull request's Files tab
-- Artifact `annotations-report.json`: structured list of findings, reusable by the tool
-- A pull request comment, updated on each run, when there is at least one warning or failure
+- Markdown summary in `$GITHUB_STEP_SUMMARY`: one row per annotation (id, chapter, category, anchor state, triage, score, before/after excerpt). Annotations awaiting triage are listed first, with the three choices and the `annot triage <id>` commands of section 9.7.
+- GitHub annotations on the `.md` line where the target starts, so a passage that needs triage shows up in the pull request's Files tab
+- Artifact `annotations-report.json`: structured list of findings, reusable by the tool and by the future triage queue
+- A pull request comment, updated on each run, when there is at least one warning or failure. The comment cannot ask the question interactively; it points to the triage queue (once built) and to the CLI fallback.
 
 ### 10.6 Events appended by CI
 
-CI does not only check: it may append `reanchored` and `resolution_recorded`.
+CI does not only check: it may append `reanchored` and `resolution_recorded`. It never appends `triaged`.
 
-- **On a pull request** (branch of the same repository): if step 7 produces re-anchorings, CI appends the `reanchored` events to the journals and pushes a `chore(annotations): reanchor` commit to the pull request branch. `exact` anchors thus stay fresh (recent `base_sha`, correct positions). `drifted` ones are recorded too, with their candidate, to be confirmed. A push made with `GITHUB_TOKEN` does not retrigger the workflow, so there is no loop. Option `push_reanchors: false`: CI only uploads the artifact, and the author runs `annot reanchor` locally.
-- **After merge to `main`**: the job appends the `resolution_recorded` events (section 8.2) and any `reanchored` events. If `main` is protected, it pushes them to an `annotations/maintenance` branch and opens or updates a pull request; otherwise it pushes directly. These commits only touch journals, and the append-only check applies to them as everywhere else.
+- **On a pull request** (branch of the same repository): if step 7 produces re-anchorings, CI appends the `reanchored` events to the journals (including `needs_triage`, `surrounding` and, when section 9.8 applies, `triage_skip`) and pushes a `chore(annotations): reanchor` commit to the pull request branch. `exact` anchors with an unchanged zone thus stay fresh. Changed or drifted passages are recorded with their proposed target, but they stay in `triage: needed` until a human appends `triaged`. After that push, the check still fails while any annotation awaits triage, which is what blocks the merge. A push made with `GITHUB_TOKEN` does not retrigger the workflow, so there is no loop. Option `push_reanchors: false`: CI only uploads the artifact, and the author runs `annot reanchor` locally; the failure for pending triage still applies.
+- **After merge to `main`**: the job appends the `resolution_recorded` events (section 8.2) and any `reanchored` events. If `main` is protected, it pushes them to an `annotations/maintenance` branch and opens or updates a pull request; otherwise it pushes directly. A maintenance pull request that introduces `triage: needed` cannot be merged until those annotations are triaged, like any other pull request. These commits only touch journals, and the append-only check applies to them as everywhere else.
 
 > **Note**
 >
@@ -552,7 +659,7 @@ CI does not only check: it may append `reanchored` and `resolution_recorded`.
 
 ### 11.1 Building batches
 
-1. Only take annotations that are `open`, `anchor_state: exact`, in the same source file. `drifted` ones wait for human confirmation.
+1. Only take annotations that are `open`, `anchor_state: exact` and `triage: none`, in the same source file. Annotations that are `drifted`, `orphaned` or awaiting triage wait for the human (section 9.7 or, under section 9.8, a manual re-anchor).
 2. Compute each annotation's **zone**: for `passage`, the Markdown block or blocks (paragraph, list item, callout, code block) containing the quote; for `section`, the whole section; for `chapter`, the whole file.
 3. Two annotations whose zones overlap or touch go **into the same batch** (connected components). Otherwise the second rewrite would break the anchor or the work of the first.
 4. Process batches by increasing scope: `passage`, then `section`, then `chapter`. After each batch, re-anchor the remaining annotations before building the next ones.
@@ -616,7 +723,7 @@ Application rules:
 
 - `find` must occur **exactly once** in the current chapter and lie within the zone of one of the edit's `annotation_ids`. Otherwise the edit is rejected and the annotation gets `not_addressed` with the reason.
 - Every annotation of the batch gets a `verdict`: `addressed`, `partially_addressed`, `not_addressed`, `needs_human`.
-- The tool applies the edits, creates **one commit per batch** with the trailers `Annotation-Batch: <batch_id>` and `Annotation-Ids: <id>, <id>`, then appends one `commented` per annotation with the `verdict`, the `justification`, the `batch_id` and the `commit_sha`.
+- The tool applies the edits, creates **one commit per batch** with the trailers `Annotation-Batch: <batch_id>` and `Annotation-Ids: <id>, <id>`, then appends one `commented` per annotation with the `verdict`, the `justification`, the `batch_id` and the `commit_sha`. When it can, it also appends a `reanchored` event with `method: apply` for each addressed annotation, as in section 9.8.
 
 This format makes the scope verifiable by construction and prevents a full rewrite from changing passages that were not annotated.
 
@@ -632,11 +739,13 @@ The judge **never resolves**. It does not change the status either. It informs t
 
 ### 11.6 Human decision
 
-The human reviews the batch diff and both opinions (writer and judge), then for each annotation:
+The human reviews the batch diff and both opinions (writer and judge), then for each annotation in the batch:
 
 - resolves it (`resolved`, `fixed`, `pending` + pull request number, section 8.2);
-- sets it back to `open` with a comment, for a later batch;
+- sets it back to `open` with a comment, for a later batch (and, if the anchor drifted under section 9.8, confirms the new selector with `reanchored`, `method: manual`);
 - or reverts the batch commit (`git revert`) and sets everything back to `open`.
+
+Open annotations that were not in the batch but whose zone overlaps the rewritten passage appear in the triage queue (section 9.7). They are a separate question, not closed by accepting the batch.
 
 ### 11.7 Scope guard
 
@@ -692,6 +801,8 @@ This data serves to evaluate the generation and rewrite prompts, and the judge i
 | `npm run check -- --base <ref>` (`src/cli/check.ts`) | Runs the reader checks, including the category checks; `--base` (or `READER_BASE_REF`) enables the deprecated-category check on new `created` events; exit code 1 on any issue |
 | `/<book>/<piece>/page.json`, `/<book>/categories.json` | Site endpoints used by the capture view (reader SPEC §2.4) |
 
+`npm run check -- --base <ref>` implements only the category checks of section 10.2 step 4. It does not re-anchor journals and it does not fail on pending triage. Those steps belong to `annot check` and are not in `feat/reader` yet.
+
 ### 13.2 To build: the `annot` tool
 
 | Command | Effect |
@@ -699,7 +810,8 @@ This data serves to evaluate the generation and rewrite prompts, and the judge i
 | `annot add` | Creates an annotation from a selection (file, positions); computes quote, context, `heading_path`, `base_sha` |
 | `annot comment`, `annot resolve`, `annot reopen` | Append the matching event |
 | `annot list` | Shows the projection, filterable by book, chapter, category, status |
-| `annot reanchor` | Applies section 9 and appends `reanchored` events |
+| `annot reanchor` | Applies section 9 and appends `reanchored` events (including `needs_triage`) |
+| `annot triage` | Lists annotations awaiting triage, shows a zone diff, and records a `keep`, `modify` or `resolve` decision (section 9.7). Required as a fallback until the reader queue exists, and afterwards for reviews that stay in a terminal. |
 | `annot check` | Runs the whole CI check locally, same exit codes |
 | `annot batch`, `annot prompt` | Build batches and produce the prompt of section 11.2 |
 | `annot apply` | Applies an AI response (section 11.4), commits, comments |
@@ -710,15 +822,18 @@ Expected libraries: diff-match-patch (available in Python and JavaScript), a ULI
 
 ## 14. Out of scope and open questions
 
-1. **Capture UI. Resolved.** Annotations are captured in the reading view of `tools/reader` (the same rendering as the published site), with @recogito/text-annotator for selection and highlighting. Recogito's own selectors, computed on the HTML, are not used: the DOM `Range` is converted with `rangeToBlockOffsets`, then `renderedRangeToSource` (section 5.2). Still to build: the capture form (category from `/<book>/categories.json`, hiding deprecated ones; action; severity; criterion) and the local server that appends events to the journals.
+1. **Capture UI. Resolved.** Annotations are captured in the reading view of `tools/reader` (the same rendering as the published site), with @recogito/text-annotator for selection and highlighting. Recogito's own selectors, computed on the HTML, are not used: the DOM `Range` is converted with `rangeToBlockOffsets`, then `renderedRangeToSource` (section 5.2). Still to build: the capture form (category from `/<book>/categories.json`, hiding deprecated ones; action; severity; criterion), the **triage queue** of section 9.7, and the local server that appends events to the journals.
 2. **CI writes.** Push re-anchorings to pull request branches, or only offer them as an artifact? Proposed default: push.
 3. **Protected branch.** GitHub App or dedicated token for the post-merge maintenance pull request, and for pushing workflow files?
 4. **Thresholds.** `FUZZY_ACCEPT = 0.75` and the 80-code-point tolerance of the guard are starting points, to be calibrated on the first annotated chapters.
 5. **`book` and `cross_chapter` scopes.** Automatic rewrite in v2, or always split by a human?
 6. **Annotations on `PLAN.md` and `STYLE.md`.** The schema accepts any `.md` file of a book. Should they be annotated with the same tool, and should the judge then check consistency with the chapters already written?
 7. **Privacy of threads.** Comments are public if the repository is. No private field is planned.
-8. **Recategorization.** Is a dedicated `recategorized` event worth adding, rather than resolving as `duplicate` and re-creating?
+8. **Recategorization.** A `triaged` event with `decision: modify` can already change the category when triage is needed. Is a dedicated `recategorized` event still worth adding for the cases that are not in triage, rather than resolving as `duplicate` and re-creating?
 9. **Per-book categories.** The `workshop`, `listing` and `math` additions on `feat/reader` are proposals awaiting validation.
+10. **Triage sensitivity of wide scopes.** A non-whitespace change anywhere in a `chapter` or `book` target requests triage for every open annotation of that scope. That can be noisy. Should those scopes only be triaged on rename, deletion or a heading change?
+11. **Section 9.8 exception.** Should the annotation addressed by an AI batch still skip the triage queue, or should that exception be removed? It is isolated so it can be dropped without changing the rest of the rules.
+
 
 ## Appendix A. Reading the example
 
@@ -738,7 +853,9 @@ Quotes (`exact`, `prefix`, `suffix`) are French because they are copied from the
 | 10 | `resolved` A, `fixed`, `pending`, PR 12 | Resolution before merge |
 | 11 | `status_changed` B → `open` | Back to the next batch |
 | 12 | `resolution_recorded` A | Squash SHA recorded by CI |
-| 13 | `reanchored` B, `drifted`, `fuzzy`, 0.78 | The quote changed with the partial rewrite |
-| 14 | `reanchored` B, `manual`, `exact` | Human confirmation of the candidate |
+| 13 | `reanchored` B, `drifted`, `fuzzy`, 0.78, `needs_triage: false`, `triage_skip: ai_batch` | The quote changed with the partial rewrite; triage is skipped because this is the annotation the AI batch addressed (section 9.8) |
+| 14 | `reanchored` B, `manual`, `exact` | Human confirmation of the new selector, not a `triaged` event, because triage was not requested |
+| 15 | `reanchored` C, `exact`, `surrounding: changed`, `needs_triage: true` | The section heading is intact, but the section body changed; C was not in the batch, so triage is required |
+| 16 | `triaged` C, `decision: keep` | The human keeps the remark on the same section |
 
 In the repository, these lines would live in `fondamentaux-machine-learning/.annotations/03-ch02.jsonl`, in the order they were appended. All three categories used (`style`, `clarify`, `example`) belong to the base list, so they are valid for every book.

@@ -30,7 +30,8 @@
         "status_changed",
         "resolved",
         "reopened",
-        "resolution_recorded"
+        "resolution_recorded",
+        "triaged"
       ]
     },
     "ts": {
@@ -125,6 +126,42 @@
       },
       "then": {
         "$ref": "#/$defs/resolution_recorded"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "triaged"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/triaged"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "triaged"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "actor": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "human"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        }
       }
     }
   ],
@@ -626,7 +663,8 @@
             "fuzzy",
             "rename",
             "deleted",
-            "manual"
+            "manual",
+            "apply"
           ]
         },
         "score": {
@@ -641,12 +679,28 @@
         },
         "target": {
           "$ref": "#/$defs/file_target"
+        },
+        "needs_triage": {
+          "type": "boolean",
+          "description": "True when a human must choose keep, modify or resolve (SPEC §9.7). Never inferred from the score alone."
+        },
+        "surrounding": {
+          "enum": [
+            "unchanged",
+            "changed"
+          ],
+          "description": "Whether the annotation's zone (enclosing block, section, chapter or book) changed outside the exact quote, after whitespace normalization (SPEC §9.7)."
+        },
+        "triage_skip": {
+          "const": "ai_batch",
+          "description": "Set when needs_triage is false despite a changed or drifted passage because the rewrite is the AI batch that addresses this annotation (SPEC §9.8). Easy to drop: ignore this field and treat the event as needing triage."
         }
       },
       "required": [
         "base_sha",
         "anchor_state",
-        "method"
+        "method",
+        "needs_triage"
       ],
       "allOf": [
         {
@@ -680,6 +734,25 @@
               "required": [
                 "target"
               ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "triage_skip": {
+                "const": "ai_batch"
+              }
+            },
+            "required": [
+              "triage_skip"
+            ]
+          },
+          "then": {
+            "properties": {
+              "needs_triage": {
+                "const": false
+              }
             }
           }
         }
@@ -730,7 +803,7 @@
               "const": "pending"
             }
           ],
-          "description": "SHA of the main commit that contains the fix (fixed) or the examined text (other types). 'pending' until the pull request is merged: post-merge CI completes it with a resolution_recorded event."
+          "description": "SHA of the main commit that contains the fix (fixed) or the examined text (other types). 'pending' until the pull request is merged: post-merge CI completes it with a resolution_recorded event. The same field is used on a triaged event with decision resolve, and then points to the commit that rewrote the passage."
         },
         "pr": {
           "type": "integer",
@@ -790,7 +863,7 @@
       ]
     },
     "resolution_recorded": {
-      "description": "Appended by CI after merge: records the SHA of a 'pending' resolution.",
+      "description": "Appended by CI after merge: records the SHA of a 'pending' resolution. resolved_event_id is the event_id of the resolved event, or of the triaged event with decision resolve.",
       "properties": {
         "resolved_event_id": {
           "$ref": "#/$defs/ulid"
@@ -813,6 +886,241 @@
         "resolved_event_id",
         "resolved_in_sha",
         "method"
+      ]
+    },
+    "triaged": {
+      "description": "Human decision on an annotation that needs triage (SPEC §9.7). actor.kind must be human.",
+      "properties": {
+        "decision": {
+          "enum": [
+            "keep",
+            "modify",
+            "resolve"
+          ]
+        },
+        "note": {
+          "type": "string"
+        },
+        "base_sha": {
+          "$ref": "#/$defs/sha"
+        },
+        "target": {
+          "$ref": "#/$defs/file_target"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Editorial remark. May be written in French."
+        },
+        "category": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "description": "Category id from the book's resolved category list. Membership is checked by CI."
+        },
+        "action": {
+          "enum": [
+            "rewrite",
+            "replace",
+            "expand",
+            "condense",
+            "remove",
+            "add_example",
+            "move",
+            "verify",
+            "decide"
+          ]
+        },
+        "severity": {
+          "enum": [
+            "blocker",
+            "major",
+            "minor",
+            "nit"
+          ]
+        },
+        "acceptance_criteria": {
+          "type": "string",
+          "minLength": 1
+        },
+        "suggested_text": {
+          "type": "string"
+        },
+        "style_rule": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*/STYLE\\.md(#[a-z0-9-]+)?$"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]+$"
+          },
+          "uniqueItems": true
+        },
+        "resolution_type": {
+          "enum": [
+            "fixed",
+            "wontfix",
+            "obsolete",
+            "duplicate"
+          ]
+        },
+        "resolved_in_sha": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha"
+            },
+            {
+              "const": "pending"
+            }
+          ],
+          "description": "SHA of the main commit that contains the fix (fixed) or the examined text (other types). 'pending' until the pull request is merged: post-merge CI completes it with a resolution_recorded event. The same field is used on a triaged event with decision resolve, and then points to the commit that rewrote the passage."
+        },
+        "pr": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "duplicate_of": {
+          "$ref": "#/$defs/ulid"
+        }
+      },
+      "required": [
+        "decision"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "decision": {
+                "const": "keep"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "target",
+              "base_sha"
+            ],
+            "not": {
+              "required": [
+                "resolution_type",
+                "resolved_in_sha"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "decision": {
+                "const": "modify"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "base_sha"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "target"
+                ]
+              },
+              {
+                "required": [
+                  "body"
+                ]
+              },
+              {
+                "required": [
+                  "category"
+                ]
+              },
+              {
+                "required": [
+                  "action"
+                ]
+              },
+              {
+                "required": [
+                  "severity"
+                ]
+              },
+              {
+                "required": [
+                  "acceptance_criteria"
+                ]
+              },
+              {
+                "required": [
+                  "suggested_text"
+                ]
+              },
+              {
+                "required": [
+                  "style_rule"
+                ]
+              },
+              {
+                "required": [
+                  "tags"
+                ]
+              }
+            ],
+            "not": {
+              "required": [
+                "resolution_type",
+                "resolved_in_sha"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "decision": {
+                "const": "resolve"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "resolution_type",
+              "resolved_in_sha"
+            ],
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "resolution_type": {
+                      "const": "duplicate"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "duplicate_of"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "resolution_type": {
+                      "const": "wontfix"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "note"
+                  ]
+                }
+              }
+            ]
+          }
+        }
       ]
     }
   }
