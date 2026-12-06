@@ -303,7 +303,7 @@
     },
     "quote_selector": {
       "type": "object",
-      "description": "W3C Web Annotation TextQuoteSelector. Text is copied from the (French) book source.",
+      "description": "W3C Web Annotation TextQuoteSelector: the authoritative hunk (exact segment plus context). Text is copied from the (French) book source. prefix and suffix follow SPEC section 5.1 (up to CONTEXT_MAX code points).",
       "required": [
         "type",
         "exact",
@@ -321,18 +321,18 @@
         },
         "prefix": {
           "type": "string",
-          "maxLength": 64
+          "maxLength": 200
         },
         "suffix": {
           "type": "string",
-          "maxLength": 64
+          "maxLength": 200
         }
       },
       "additionalProperties": false
     },
     "position_selector": {
       "type": "object",
-      "description": "W3C Web Annotation TextPositionSelector, indicative. Offsets in Unicode code points on the normalized .md source (UTF-8, NFC, LF line endings) at base_sha. end is exclusive. Tools that work in UTF-16 (the tools/reader source map) convert before writing.",
+      "description": "W3C Web Annotation TextPositionSelector, an optional hint only (SPEC section 5.1). Never authoritative: used to speed up a search or as a last tie-breaker, never to accept a match by itself. Offsets in Unicode code points on the normalized .md source (UTF-8, NFC, LF line endings) at base_sha. end is exclusive. The tools/reader source map works in UTF-16 and must be converted before writing. The field may be omitted.",
       "required": [
         "type",
         "start",
@@ -378,8 +378,7 @@
         "selector": {
           "type": "object",
           "required": [
-            "quote",
-            "position"
+            "quote"
           ],
           "properties": {
             "quote": {
@@ -392,7 +391,8 @@
               "$ref": "#/$defs/heading_path"
             }
           },
-          "additionalProperties": false
+          "additionalProperties": false,
+          "description": "quote is required (the hunk). position is optional and must be ignored as a source of truth."
         }
       },
       "additionalProperties": false
@@ -742,7 +742,8 @@
             "rename",
             "deleted",
             "manual",
-            "apply"
+            "apply",
+            "ambiguous"
           ]
         },
         "score": {
@@ -873,15 +874,8 @@
           ]
         },
         "resolved_in_sha": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/sha"
-            },
-            {
-              "const": "pending"
-            }
-          ],
-          "description": "SHA of the default-branch commit that contains the fix (fixed) or the examined text (other types). The literal 'pending' (with 'pr') exists only in a decision staged on an open pull request: at merge the service replaces it with the merge commit SHA before the event is appended to the events table (SPEC section 8). The same field is used on a triaged event with decision resolve."
+          "$ref": "#/$defs/sha",
+          "description": "SHA of the default-branch commit that contains the fix (fixed) or the examined text (other types). Always a real SHA: the literal 'pending' is not accepted (SPEC section 8.2)."
         },
         "pr": {
           "type": "integer",
@@ -924,23 +918,6 @@
           "then": {
             "required": [
               "note"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "resolved_in_sha": {
-                "const": "pending"
-              }
-            },
-            "required": [
-              "resolved_in_sha"
-            ]
-          },
-          "then": {
-            "required": [
-              "pr"
             ]
           }
         }
@@ -1035,15 +1012,8 @@
           ]
         },
         "resolved_in_sha": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/sha"
-            },
-            {
-              "const": "pending"
-            }
-          ],
-          "description": "SHA of the default-branch commit that contains the fix (fixed) or the examined text (other types). The literal 'pending' (with 'pr') exists only in a decision staged on an open pull request: at merge the service replaces it with the merge commit SHA before the event is appended to the events table (SPEC section 8). The same field is used on a triaged event with decision resolve."
+          "$ref": "#/$defs/sha",
+          "description": "SHA of the default-branch commit that contains the fix (fixed) or the examined text (other types). Always a real SHA: the literal 'pending' is not accepted (SPEC section 8.2)."
         },
         "pr": {
           "type": "integer",
@@ -1184,23 +1154,6 @@
                 "then": {
                   "required": [
                     "note"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "resolved_in_sha": {
-                      "const": "pending"
-                    }
-                  },
-                  "required": [
-                    "resolved_in_sha"
-                  ]
-                },
-                "then": {
-                  "required": [
-                    "pr"
                   ]
                 }
               }
