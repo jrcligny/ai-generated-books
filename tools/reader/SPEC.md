@@ -1,12 +1,12 @@
 # Reader: specification
 
-Status: current for `tools/reader` on `feat/reader`. This document describes what the code does; when one changes, change the other in the same pull request. Annotation journals, events and the annotation CI are specified in [`docs/annotations/SPEC.md`](../../docs/annotations/SPEC.md) (branch `docs/annotation-spec`), referred to below as **the annotation SPEC**. This document does not restate it.
+Status: current for `tools/reader` on `feat/reader`, except section 12 (the annotation-app mode, planned, not built) and the divergences listed in section 13 (code that still follows a superseded design). Otherwise this document describes what the code does; when one changes, change the other in the same pull request. The annotation service (Postgres as source of truth, GitHub App, check runs, k3s deployment), the event model and the annotation rules are specified in [`docs/annotations/SPEC.md`](../../docs/annotations/SPEC.md) (branch `docs/annotation-spec`), referred to below as **the annotation SPEC**. This document does not restate it. Annotations are **not stored in the repository**: the reader holds no annotation data.
 
 Language rule: everything outside the books is in English (site chrome, labels, `aria-label`s, messages, comments, documentation, YAML keys and descriptions). Book content (chapters, glossaries, titles, callout labels) stays in the book language (French) and is never translated by the reader.
 
 ## 1. Goals
 
-1. One renderer, `render(md) → { html, sourceMap }`, shared by the static site and the reading view of the annotation tool.
+1. One renderer, `render(md) → { html, sourceMap }`, shared by the static site and the annotation app (section 12).
 2. Every displayed character of an annotatable block maps back to a character of the `.md` source, so annotations anchor to the Markdown (annotation SPEC §5.2).
 3. A static site on GitHub Pages: per-book contents, sidebar, previous / next, breadcrumb, glossary tooltips, cross-reference links, full-text search, light and dark themes.
 4. Nothing is written to the chapters. Generated files are limited to the glossary page (from `glossary.yml`) and the initial configuration files (`init-*`).
@@ -20,6 +20,7 @@ Language rule: everything outside the books is in English (site chrome, labels, 
 | Site model | `src/site/model.ts` | — | `buildSiteModel({ root, base, repo, branch })`: renders every written piece once, computes URLs, previous / next, navigation tree, tooltip data, categories, statistics and broken cross-references. Framework-free, cached per options |
 | Site | `web/` (Astro `srcDir`), `astro.config.mjs` | Astro 7 (static output), React 19 islands, Tailwind CSS 4, shadcn/ui (Radix), Pagefind, Mermaid | Pages, endpoints, chrome |
 | Annotation helpers | `client/anchor.js`, `/assets/sourcemap.js` | Plain ES modules | DOM range ↔ block offsets ↔ source range |
+| Annotation app (planned) | Not in this repository yet | Astro SSR (Node adapter), same components, React islands | Reading view of the annotation service, section 12 |
 | CLI | `src/cli/*.ts` | Node ≥ 22.18 (type stripping) | `check`, `report`, `gen-glossary`, `init-books`, `init-glossary` |
 
 ### 2.1 Why Astro with React islands
@@ -72,7 +73,7 @@ Book content inside the chrome (titles in the navigation, breadcrumb, pager, sea
 |---|---|
 | `<book>/<piece>/page.json` | `{ book, chapter, source, title, headings, sourceMap }` |
 | `<book>/glossary.json` | Tooltip data: `{ [entryId]: { term, en, definition, introduced, url, def: { url, title } \| null, see } }` (HTML strings) |
-| `<book>/categories.json` | Resolved annotation categories of the book (section 4.6) |
+| `<book>/categories.json` | Resolved annotation categories of the book (section 4.6). In app mode, also served dynamically at a `ref` (section 12.3) |
 | `assets/sourcemap.js` | `src/sourcemap.ts` with types stripped (`node:module` `stripTypeScriptTypes`) |
 | `assets/anchor.js` | `client/anchor.js` |
 | `pagefind/` | Search index (`pagefind --site dist --force-language fr`, only `[data-pagefind-body]`) |
@@ -159,7 +160,7 @@ Default callouts: `Point clé` → key, `Attention` / `Warning` → warning, `No
 
 ### 4.5 `annotations/categories.base.yml`
 
-Base annotation categories. Fields, base list and rules: annotation SPEC §6.1. Summary of the fields as read by `src/categories.ts`:
+Base annotation categories. Fields, base list and rules: annotation SPEC §6.1. **Where the files live:** the base list and the per-book files stay in the repository, next to the book they configure. They are book configuration, reviewed in pull requests and versioned with the text, not annotation data: the annotation service reads them at a git ref and never writes them (annotation SPEC §6.1). Summary of the fields as read by `src/categories.ts`:
 
 | Field | Required | Rule |
 |---|---|---|
@@ -190,7 +191,7 @@ override:
 4. `add`: needs `id`, `label`, `color`, `default_action`; invalid or existing id → error.
 5. The result must contain `structure`, `fact_check` and `example` (with `extends: none`, add them back).
 
-`getCategories(bookId, root)` returns the resolved list; without the book file, the base list. Current per-book additions (proposals): `workshop` (construire-agent-conversationnel), `listing` (construire-coding-agent), `math` (fondamentaux-machine-learning).
+`getCategories(bookId, root)` returns the resolved list; without the book file, the base list. Whether an event uses a category of the book's list, or a retired one, is checked by the annotation service when it writes the event and in its check run (annotation SPEC §6.1, §10.4); the reader checks only the files. Current per-book additions (proposals): `workshop` (construire-agent-conversationnel), `listing` (construire-coding-agent), `math` (fondamentaux-machine-learning).
 
 ## 5. Source map
 
@@ -291,14 +292,14 @@ Pagefind indexes only `article[data-pagefind-body]` (book text), with `--force-l
 
 | Command | Fails when |
 |---|---|
-| `npm run check [-- --base <ref>]` | README ↔ `book.yml` mismatch (4.2); glossary page ≠ generation from `glossary.yml`; invalid category file or missing protected category (4.6); a `created` event of `<book>/.annotations/*.jsonl` whose top-level `category` is not in the book's resolved list; with `--base` (or `READER_BASE_REF`), a `created` event added since `<ref>` (lines absent from the multiset of lines at `<ref>`) whose category is `deprecated` |
+| `npm run check` | README ↔ `book.yml` mismatch (4.2); glossary page ≠ generation from `glossary.yml`; invalid category file or missing protected category (4.6) |
 | `npm test` | Unit tests: renderer, glossary, source map fidelity on every page, configuration, categories, site model |
 | `npm run build` | A cross-reference points to a missing anchor; Astro or Pagefind error |
 | `npm run test:dist` | Post-build: `lang` attributes, inline theme script, every `data-sid` block of every page matches `page.json` against the normalised source, pager and navigation markup, endpoints and search index present |
 
-Only the top-level `category` of `created` events is read, as defined by the annotation event schema; other event types are not checked for categories. The other steps of annotation SPEC §10.2 (schema, format, append-only, consistency, SHA, re-anchoring, scope guard) belong to the `annot` tool, not to the reader.
+The reader's checks need no database and read no annotation data. Everything that depends on annotations (schema of events, categories in use, re-anchoring, triage, scope guard of AI batches) is checked by the annotation service and reported as a GitHub check run (annotation SPEC §10), not by this CI.
 
-Workflow: `ci/reader.yml` (to copy into `.github/workflows/`, see README "Publishing"). It runs on pull requests and pushes to `main`, checks out with full history, passes the merge base (pull request) or the previous commit (push) to `check --base`, then runs `test`, `build` and `test:dist`, and deploys `dist/` to GitHub Pages from `main`.
+Workflow: `ci/reader.yml` (to copy into `.github/workflows/`, see README "Publishing"). It runs on pull requests and pushes to `main`, runs `check`, `test`, `build` and `test:dist`, and deploys `dist/` to GitHub Pages from `main`. (The file in the repository still passes `--base`; section 13, item 1.)
 
 ## 10. Accessibility
 
@@ -310,3 +311,78 @@ Skip link to `#content`; landmarks (`header`, `nav` "Books and chapters", breadc
 - Plurals are those of `forms`; no stemming.
 - Decoded entities and escapes have no source position (coverage > 99 %, not 100 %).
 - Mermaid diagram text is annotated on the diagram source, not in the SVG.
+
+## 12. Annotation-app mode (planned, not built)
+
+Annotations are captured, stored and triaged by the **annotation service**, which runs on the owner's k3s cluster and keeps its data in Postgres (annotation SPEC §3). Its user interface is this reader, built in a second mode. The static site is unchanged.
+
+### 12.1 Two targets, one renderer
+
+| | Static site | Annotation app |
+|---|---|---|
+| Host | GitHub Pages | `annot-app` of the annotation service (annotation SPEC §13) |
+| Build | Astro static output (`dist/`) | Astro SSR with the Node adapter |
+| Source text | Working tree at build time | Git objects at a `ref`, read from the service's mirror (annotation SPEC §5.5) |
+| Audience | Public | Signed-in collaborators of the repository (annotation SPEC §14) |
+| Annotations | Never loaded, never shown, never stored in `dist/` | Highlights, threads, capture, triage |
+| Endpoints | Static files | Same URLs, produced dynamically, with `?ref=` |
+
+Annotation code (islands, API client) exists only in the app build. The static build must not import it, so the public site cannot leak annotation data.
+
+### 12.2 What does not change
+
+- `render()` output, `data-sid` blocks, the source map and the `page.json` shape (section 5), URLs and piece ids (section 3).
+- The chrome components of section 2.2, the light, dark and system themes (section 8), English chrome, `lang="fr"` on the article.
+- The article HTML is injected with `set:html` and never hydrated by React. Annotation islands attach to it through DOM ranges (`rangeToBlockOffsets`, `blockOffsetsToRange`), never by rendering the article again.
+- **Highlights must not change the `textContent` of any annotatable block**, because the source map counts it. Use the CSS Custom Highlight API where available, or wrappers that add no text. The block text itself is never edited.
+
+### 12.3 Routes and endpoints (app mode)
+
+| URL | Content |
+|---|---|
+| `/<book>/<piece>/?ref=<sha\|pr/N>` | Reading view with highlights and capture. `ref` is a commit SHA or `pr/N` (merge tree evaluated for pull request N, annotation SPEC §10.3); default: the processed default-branch SHA |
+| `/<book>/<piece>/page.json?ref=…`, `/<book>/glossary.json?ref=…`, `/<book>/categories.json?ref=…` | The endpoints of section 2.4, computed at `ref` |
+| `/triage`, `/triage?pr=N` | Triage queue of the default branch, or of a pull request (annotation SPEC §9.7) |
+| `/api/v1/*`, `/auth/*`, `/webhooks/github` | Served by the same process; specified in annotation SPEC §3.4, §10.1 and §14 |
+| `/assets/anchor.js`, `/assets/sourcemap.js` | Unchanged |
+
+At a `ref`, the site model is built from the tree at that ref: the service extracts it (`git archive`) into a cache directory and calls the existing loaders unchanged (annotation SPEC §5.5); the model is cached per (tree, reader version). A `pr/N` view is read-only for annotation creation in v1.
+
+### 12.4 Components (planned, built on shadcn/ui)
+
+| Component | shadcn/ui parts | Behaviour |
+|---|---|---|
+| `AnnotationLayer` | none (island, `client:load`) | Selection → `rangeToBlockOffsets` → `renderedRangeToSource` → anchor; highlights via `sourceRangeToRendered` |
+| `CaptureForm` | Popover or Sheet, Select, Textarea, ToggleGroup, Button | Category from `categories.json` (deprecated hidden), action, severity, acceptance criterion (annotation SPEC §6) |
+| `ThreadPanel` | Sheet, ScrollArea, Badge, Textarea, Button | Thread of the annotation under the cursor, status, comment, resolve |
+| `TriageQueue` | Sheet or Dialog, Tabs (default branch / pull request), Badge, Button | Keep, Modify, Resolve with the diff view (annotation SPEC §9.7); sends `expected_seq` |
+| `TriageBadge` | Badge, in `SiteHeader` | Count of annotations awaiting triage in the current context |
+| `RefBanner` | Alert | Shown when `ref` is not the default-branch tip: "Viewing pull request #N" or a SHA |
+
+All components follow the rules of this document: English chrome, book content in the book language, light and dark themes, accessible names in English.
+
+### 12.5 Cross-links
+
+| Topic | Annotation SPEC |
+|---|---|
+| Code points, quote and position selectors, capture from the rendered view | §5.1, §5.2 |
+| Source text at a SHA, `base_sha` | §5.5 |
+| Categories, per-book files, retiring | §6.1 |
+| Triage rules and queue UX | §9.7 |
+| Endpoints and API of the service | §3.4 |
+| GitHub App, webhooks, check runs, service downtime | §10 |
+| Deployment on k3s | §13 |
+| Sign-in and roles | §14 |
+| Export and archive | §15 |
+
+## 13. Divergences and code gaps (docs ahead of code)
+
+Sections 12 and this one were written for the architecture change recorded in the annotation SPEC (documentation only; no code was changed). The code at `73abfd0` still has:
+
+1. **Journal checks, obsolete.** `checkAnnotationCategories` in `src/categories.ts` reads `<book>/.annotations/*.jsonl` and compares with `git show <ref>:<path>`; `src/cli/check.ts` accepts `--base` and `READER_BASE_REF`; `ci/reader.yml` computes the base ref, checks out with full history and passes `--base`. They belong to the superseded design and are to be removed; keep the file validation of section 4.6.
+2. **No app target** (section 12): no SSR build, no `ref` handling, no dynamic endpoints, no auth-aware layout.
+3. **Loaders read a directory.** `listBooks`, `loadBook`, `getCategories` and `buildSiteModel` take a root directory. The service works around it with `git archive`; a file-reader parameter (or `resolveCategories` on parsed YAML) would avoid the extraction.
+4. **No annotation components** (section 12.4).
+5. **`page.json` is a static file per page**; the app must produce it per `ref`.
+6. **Raw HTML.** Check that `render()` cannot emit raw HTML from Markdown, which matters once the app serves it behind a session, and define a Content-Security-Policy for the app.
+7. The re-anchoring library (`diff-match-patch`), ULID generation and JSON Schema validation are not in `tools/reader`: they belong to the service package (annotation SPEC §16.2, §17 question 1).
