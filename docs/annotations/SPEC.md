@@ -28,7 +28,7 @@ The books in this repository are AI-generated. Human review produces remarks on 
 4. A resolved remark records the **SHA of the commit on the default branch** that addresses it.
 5. Whenever a chapter changes on the default branch, the service re-anchors the remarks still open and fills the **triage queue** (section 10). It does not block merges.
 6. If the passage of an unresolved annotation has been rewritten, a **human** is asked whether to keep, modify or resolve the annotation (section 9.7). The service never decides triage on its own and never blocks a merge.
-7. Open remarks are handed to **Grok through an MCP server** (section 11.8), which can read them, record verdicts, comment, and — under strict, verified conditions — mark one resolved (section 11.9), without the AI editing outside the annotated passages (section 11).
+7. Open remarks are handed to **Grok through an MCP server** (section 11.8), which can read them, record verdicts (optionally proposing a resolution SHA) and comment, without the AI resolving, triaging or reopening, and without the AI editing outside the annotated passages (section 11).
 
 ### 1.1 Out of scope
 
@@ -76,10 +76,10 @@ The books in this repository are AI-generated. Human review produces remarks on 
 | D6 | **Cloudflare Access is mandatory in front of everything** and is the only human authentication. | The service validates the Access JWT on every request and never trusts a plain header (section 14). There is no GitHub OAuth and no login page of its own. |
 | D7 | The service only reads the repository, and it **polls** for new commits. | A read-only deploy key and outbound polling (section 10). No webhook, no GitHub App, no inbound path from GitHub. |
 | D8 | The default branch is the only baseline. | Annotations anchor to default-branch commits. Pull request checks are a future option (section 10.8). |
-| D9 | Humans decide triage. | Triage is human only. Resolution may also be done by the AI under verified conditions (section 11.9). |
+| D9 | Humans decide. | Triage, resolution and reopening are human only. The AI proposes a verdict; a human validates it (section 11.6). |
 | D10 | The service never blocks a merge. | A new default-branch commit re-anchors open annotations and fills the triage queue (section 10). |
 | D11 | One renderer. | The reading view of the service is the reader of `tools/reader` in app mode, the same `render()` as the GitHub Pages site (reader SPEC §12). |
-| D12 | **An MCP server is the AI channel.** | Grok reads annotations, records verdicts and may mark one resolved through MCP over Streamable HTTP, authenticated by Access (section 11.8). |
+| D12 | **An MCP server is the AI channel.** | Grok reads annotations, records verdicts and comments through MCP over Streamable HTTP, authenticated by Access (section 11.8). It does not resolve. |
 | D13 | Anchors are content-based hunks. | `exact` + `prefix` + `suffix` are authoritative; a stored position is an optional hint (section 5.1). |
 | D14 | **GitOps with Flux from one repository.** | The service repository holds the app, the Helm chart and the Flux manifests; images are built by GitHub Actions to GHCR; secrets are SOPS + age (sections 3.5 and 13.2). |
 | D15 | Development from an iPad: Safari and GitHub Codespaces. | A devcontainer and a Postgres container; no local cluster (section 13.9). |
@@ -148,6 +148,7 @@ All JSON endpoints are under `/api/v1`. Every route requires a valid Access JWT 
 | `POST /api/v1/batches` | Build or register a batch (section 11.1) |
 | `GET /api/v1/export.jsonl?…` | Export (section 15.1) |
 | `POST /api/v1/reconcile` | Run `advance_default` if the tip has moved (section 10.4) |
+| `GET /verdicts` | Queue of AI verdicts awaiting a human decision (section 11.6) |
 | `POST /mcp` (and `GET /mcp`) | MCP server, Streamable HTTP (section 11.8) |
 | `GET /healthz`, `GET /readyz`, `GET /metrics` | Operations (section 13.7). Reachable from inside the cluster only; not published through the Tunnel |
 
@@ -264,18 +265,18 @@ Rules:
 | Type | Written by | Specific fields |
 |---|---|---|
 | `created` | Human or AI | `base_sha`, `scope`, `target` or `targets`, `category`, `action`, `severity`, `body`, and optionally `acceptance_criteria`, `suggested_text`, `style_rule`, `tags`, `supersedes` |
-| `commented` | Human or AI | `body`, and optionally `reply_to` (event_id), `verdict`, `batch_id`, `commit_sha` (informational: a branch commit may disappear on squash merge) |
+| `commented` | Human or AI | `body`, and optionally `reply_to` (event_id), `verdict`, `batch_id`, `commit_sha` (informational: a branch commit may disappear on squash merge), `proposed_resolved_in_sha` (a default-branch SHA the human may accept, section 11.6) |
 | `reanchored` | **Service**, or human (`method: manual`) | `base_sha`, `anchor_state` (`exact`, `drifted`, `orphaned`), `method`, `score`, `target` (except `orphaned`), `previous_base_sha`, `needs_triage`, `surrounding`, `triage_skip`, `target_index` (cross_chapter) |
 | `status_changed` | Service (batch start), AI or human | `from`, `to` (`open`, `in_progress`), `reason`, `batch_id` |
-| `resolved` | **Human**, or an **AI** under the conditions of section 11.9 (`fixed` only, with `on_behalf_of`) | `resolution_type`, `resolved_in_sha` (a default-branch SHA), `pr` (optional pointer), `duplicate_of`, `note` |
+| `resolved` | **Human** | `resolution_type`, `resolved_in_sha` (a default-branch SHA), `pr` (optional pointer), `duplicate_of`, `note` |
 | `reopened` | **Human** | `reason` |
 | `triaged` | **Human** | `decision` (`keep`, `modify`, `resolve`); for `keep` and `modify`, `base_sha` and (for `keep`, always) `target`; for `modify`, any of `body`, `category`, `action`, `severity`, `acceptance_criteria`, `suggested_text`, `style_rule`, `tags`; for `resolve`, the same fields as `resolved` |
 
 `resolution_recorded` does not exist: the SHA is written once, when the resolution happens on the default branch (section 8.2).
 
-A `triaged` event with `decision: modify` may change `category`, `action`, `severity` or `body` of an annotation that needs triage (section 9.7). There is still no general recategorize event outside triage (section 17, question 15).
+A `triaged` event with `decision: modify` may change `category`, `action`, `severity` or `body` of an annotation that needs triage (section 9.7). There is still no general recategorize event outside triage (section 17, question 12).
 
-The schema enforces who may write what: `triaged` and `reopened` need `actor.kind = human`; `resolved` needs `human` or `ai`, and an `ai` resolution must be `fixed`; `reanchored` needs `service` or `human`; `on_behalf_of` is required exactly when the actor is an `ai`. Whether an AI resolution is *justified* (scope, registered batch, SHA on the first-parent history, diff touching the zone) is checked by the service, not by the schema (section 11.9).
+The schema enforces who may write what: `triaged`, `resolved` and `reopened` need `actor.kind = human`; `reanchored` needs `service` or `human`; `on_behalf_of` is required exactly when the actor is an `ai` (verdicts, comments and batch status changes), so a service token with no human identity in its JWT is still attributable (section 14.3).
 
 ### 4.4 Projections
 
@@ -304,7 +305,6 @@ append_event(event, principal, dedupe_key?, expected_seq?):
     if dedupe_key and a row with that key exists: return it            -- idempotent replay
     validate event against the JSON Schema
     authorize(principal, event.type)                                    -- section 14.5; for an ai actor, on_behalf_of is set from the principal (14.3)
-    if ai actor and event.type == resolved: verify per section 11.9
     if event.type != created:
       row ← SELECT * FROM annotations WHERE annotation_id = … FOR UPDATE
       if expected_seq and row.last_seq != expected_seq: ROLLBACK, 409   -- optimistic check from the UI
@@ -550,7 +550,7 @@ The category says **what is wrong**. The action says **what is expected**. They 
 
 ### 6.5 Provenance
 
-Every event carries its `actor`. An annotation may be created by an AI reviewer (`kind: ai`, `model` set): it follows the same lifecycle. An AI may resolve only under the conditions of section 11.9, and every event written by an AI carries `on_behalf_of`. The thread mixes humans and AI; `reply_to` answers a specific comment.
+Every event carries its `actor`. An annotation may be created by an AI reviewer (`kind: ai`, `model` set): it follows the same lifecycle, but only a human resolves, triages or reopens it. Every event written by an AI carries `on_behalf_of` (section 14.3). The thread mixes humans and AI; `reply_to` answers a specific comment.
 
 ## 7. Lifecycle and projection
 
@@ -585,7 +585,7 @@ Triage dimension:
 
 These transitions are **checked when the event is written** (section 4.5): an invalid event is refused (`409` or `422`), not stored and ignored later.
 
-- `reopened` and `triaged` are only accepted from a `human` actor. `resolved` is accepted from a `human`, or from an `ai` actor under the conditions of section 11.9 (passage scope, `fixed`, `on_behalf_of` present, verified SHA). The schema enforces the actor kind and the `fixed` type; the service enforces the rest. An AI otherwise comments and proposes; it never triages.
+- `resolved`, `reopened` and `triaged` are only accepted from a `human` actor. An AI comments and proposes a verdict; it does not close, reopen or triage. The schema enforces it.
 - `reopened` is only accepted on a `resolved` annotation, and sets `triage` to `none`.
 - `status_changed` is only accepted if `from` equals the current status. It is rejected while `triage` is `needed` (the human must triage first).
 - A service `reanchored` on a `resolved` annotation is skipped (section 4.5): resolved annotations are not re-anchored.
@@ -613,7 +613,7 @@ apply(state, e):
   state.last_seq ← e.seq
 ```
 
-`resolved_by` is not a stored field: it is the `actor` of the `resolved` event (with its `on_behalf_of` when the actor is an AI), or of the `triaged` event with `decision: resolve`.
+`resolved_by` is not a stored field: it is the `actor` of the `resolved` event, or of the `triaged` event with `decision: resolve`.
 
 ### 7.4 Concurrency
 
@@ -632,16 +632,15 @@ We want a resolution to record the commit that fixes the text. A commit's SHA is
 
 ### 8.2 Chosen approach: resolve on the default branch, with a real SHA
 
-There is no placeholder and no post-merge rewrite of events. A human (or, under section 11.9, an AI) resolves **after** the rewrite is on the default branch, and `resolved_in_sha` is always a real default-branch commit.
+There is no placeholder and no post-merge rewrite of events. A human resolves **after** the rewrite is on the default branch, and `resolved_in_sha` is always a real default-branch commit.
 
 1. The fix is made on a branch and merged (or committed) to the default branch. For an AI batch, the batch commit — and, when the pull request is squash-merged, the **squash commit message** — carries the trailers `Annotation-Batch` and `Annotation-Ids` (section 11.4). Those trailers must be copied into the squash message, or they are lost.
 2. The next poll of the default branch (section 10.3) runs `advance_default`: open annotations are re-anchored at the new tip and the triage queue is filled (section 9).
 3. The human reviews the queue and the diff, then resolves (`resolved`, or `triaged` with `decision: resolve`). The service sets `resolved_in_sha` to a default-branch SHA:
-   - if a default-branch commit whose message lists the annotation in `Annotation-Ids` is an ancestor of the tip, that SHA is the default proposal;
+   - if an AI verdict on the annotation carries a `proposed_resolved_in_sha` that is an ancestor of the tip, that SHA is the default proposal (section 11.6);
+   - otherwise, if a default-branch commit whose message lists the annotation in `Annotation-Ids` is an ancestor of the tip, that SHA is the default proposal;
    - otherwise the human picks the rewrite commit (the processed tip, or any ancestor the service has in the mirror).
 4. The service checks in the mirror that the SHA is on the default branch's history, then appends the event. There is no `pending` value and no `resolution_recorded` event.
-
-An AI may perform step 3 for a passage it was asked to fix, with stricter checks (the SHA must be on the first-parent history and its diff must touch the annotation's zone, section 11.9). Its event carries `on_behalf_of`.
 
 A `pr` field remains optional, as a pointer to the pull request that carried the fix, and is never a substitute for the SHA.
 
@@ -901,7 +900,7 @@ advance_default():
   COMMIT
 ```
 
-The human then works through the **default-branch triage queue** (`/triage`, section 9.7) and resolves with a real SHA (section 8.2). An AI may do the resolution step itself for a passage it was asked to fix, under the verification of section 11.9.
+The human then works through the **default-branch triage queue** (`/triage`, section 9.7) and the **verdicts to validate** view (section 11.6), and resolves with a real SHA (section 8.2).
 
 ### 10.5 When something is down
 
@@ -927,7 +926,7 @@ After catch-up, the triage queue holds every annotation that needs a decision fo
 | Canonical format of lines | Applied by the exporter (section 4.8) |
 | Append-only check against the base branch | Database privileges and triggers (section 4.2) |
 | Consistency of the projection, transitions | Transition check on write (section 7.2) |
-| `resolved_in_sha` is an ancestor of the default branch | Checked on write (section 8.2); for an AI, also first-parent and diff-touches-zone (section 11.9) |
+| `resolved_in_sha` is an ancestor of the default branch | Checked on write (section 8.2). An optional `proposed_resolved_in_sha` on an AI verdict is checked the same way, but does not close the annotation |
 | Categories belong to the book's list | Checked by the API on write; a removal of a used category is an alert after the default-branch advance (section 6.1) |
 | Re-anchoring, triage blocks the merge | `advance_default` re-anchors and fills the queue; **merges are not blocked** (section 10.4) |
 | Journal renamed with its source | Not needed: annotations are keyed by `annotation_id`; the source path lives in the event |
@@ -1045,17 +1044,17 @@ After the batch commit, a second call (its result is posted with `record_verdict
 - Output: per annotation, a `verdict` and a short justification
 - Effect: one `commented` per annotation, `actor.kind: ai`, with the `verdict`
 
-The judge **never resolves**: its role has no permission to (section 14.5). It does not change the status either. It informs the human decision.
+The judge **never resolves**, and neither does the writer: no AI role has that permission (section 14.5). A verdict does not change the status. It informs the human decision.
 
 ### 11.6 Human decision
 
 The human reviews the batch diff and both opinions (writer and judge), then for each annotation in the batch:
 
-- resolves it (`resolved`, `fixed`, with the default-branch SHA, proposed from `Annotation-Ids` when possible, section 8.2);
+- resolves it (`resolved`, `fixed`, with the default-branch SHA, proposed from a verdict's `proposed_resolved_in_sha` when one is present and valid, otherwise from `Annotation-Ids` when possible, section 8.2);
 - sets it back to `open` with a comment, for a later batch (and, if the anchor drifted under section 9.8, confirms the new selector with `reanchored`, `method: manual`);
 - or reverts the batch (a revert commit on the default branch, or closing the pull request before it merges) and sets everything back to `open`.
 
-If the writer has already marked an annotation resolved under section 11.9, the human sees it in the "resolved by an AI, to review" list and either leaves it or reopens it.
+**Verdicts to validate.** After the rewrite is on the default branch, the writer (or the judge) may call `record_verdict` again with an optional `proposed_resolved_in_sha`: a default-branch commit the service checks is on the default branch's history (the same check as section 8.2). That field is a proposal only. It does not change `status`, it does not write a `resolved` event, and it is never trusted as a close. The app shows these proposals in a **"verdicts to validate"** view (`/verdicts`), and also next to the relevant items in the triage queue. A human accepts (which writes `resolved` with that SHA as the default, and any resolution type the human chooses), edits the SHA, or dismisses the proposal and leaves the annotation open. Only that human event closes the remark.
 
 Open annotations that were not in the batch and that need triage under section 9.7 — typically other **passage** annotations whose quote or enclosing block was touched — appear in the triage queue. They are a separate question, not closed by accepting the batch. A section, chapter or book annotation whose body was edited, but whose heading, file or title did not change, does not enter the queue.
 
@@ -1072,7 +1071,7 @@ The guard tests category ids, not labels, which is why these three ids cannot be
 
 ### 11.8 The MCP server
 
-The service exposes its data and its AI operations to Grok as an **MCP server**. MCP is the AI channel: Grok reads open annotations, records verdicts, comments, and, under section 11.9, may mark a fixed annotation resolved. The MCP tools are thin wrappers over the same functions as `/api/v1` (same validation, same authorization, same `append_event`, section 4.5); there is no second write path.
+The service exposes its data and its AI operations to Grok as an **MCP server**. MCP is the AI channel: Grok reads open annotations, records verdicts (optionally with a proposed resolution SHA) and comments. It does not resolve, triage or reopen. The MCP tools are thin wrappers over the same functions as `/api/v1` (same validation, same authorization, same `append_event`, section 4.5); there is no second write path.
 
 **Transport.** MCP over **Streamable HTTP**: one endpoint, `POST /mcp` for JSON-RPC messages (`GET /mcp` may answer `405` if the server does not offer a server-initiated stream). The server runs **stateless**: it does not issue an `Mcp-Session-Id`, every request is self-contained, so any replica or restart is fine. It uses the official TypeScript SDK and negotiates the protocol version. It validates the `Origin` header when one is present, in addition to Access. It is published on its **own hostname** (for example `mcp-annot.example.org`) that is its own Access application with its own AUD tag, so a token valid for the MCP application is never valid for the UI/API application and the other way round (section 14.1). Every tool declares an `inputSchema`, an `outputSchema` and annotations (`readOnlyHint`, `idempotentHint`); the result carries `structuredContent` and a text rendering of the same JSON for clients that ignore structured content. A failure is a tool result with `isError: true` and `{code, message}`.
 
@@ -1099,9 +1098,8 @@ Either way the origin **validates the JWT** (section 14.2): Access forwards it i
 | `record_verdict` | Writes | `commented` with `verdict` | `ai-judge` |
 | `add_comment` | Writes | `commented` | `ai-judge` |
 | `start_batch` | Writes | `status_changed` (`open → in_progress`) per annotation | `ai-writer` |
-| `mark_resolved` | Writes | `resolved` (section 11.9) | `ai-writer` |
 
-Not exposed over MCP, deliberately: `triaged` and `reopened` (human only), `created` (an AI reviewer that creates annotations is a later addition, section 17), `reanchored` (service only), and any deletion.
+Not exposed over MCP, deliberately: `resolved`, `triaged` and `reopened` (human only), `created` (an AI reviewer that creates annotations is a later addition, section 17), `reanchored` (service only), and any deletion.
 
 The tool schemas below are normative. `$defs` are shared. Text fields are book or editorial text and may be French.
 
@@ -1341,6 +1339,7 @@ The tool schemas below are normative. `$defs` are shared. Text fields are book o
       "justification": { "type": "string", "minLength": 1, "maxLength": 2000 },
       "batch_id": { "$ref": "#/$defs/Id" },
       "commit_sha": { "$ref": "#/$defs/Sha", "description": "Informational: a branch commit that may disappear on squash merge" },
+      "proposed_resolved_in_sha": { "$ref": "#/$defs/Sha", "description": "Optional default-branch SHA proposed for a later human resolution; does not change status" },
       "edit_ids": { "type": "array", "items": { "type": "string" } },
       "request_id": { "type": "string", "minLength": 1, "maxLength": 64 },
       "expected_seq": { "type": "integer" }
@@ -1369,7 +1368,7 @@ The tool schemas below are normative. `$defs` are shared. Text fields are book o
 }
 ```
 
-`start_batch`: registers a batch under the rules of section 11.1 and moves the accepted annotations to `in_progress`. The registration is the AI's declaration of intent and the precondition of `mark_resolved`.
+`start_batch`: registers a batch under the rules of section 11.1 and moves the accepted annotations to `in_progress`. The registration is the AI's declaration of intent.
 
 ```json
 {
@@ -1401,79 +1400,13 @@ The tool schemas below are normative. `$defs` are shared. Text fields are book o
 }
 ```
 
-`mark_resolved`: see section 11.9 for the conditions and the verification. Only `fixed` is accepted from an AI.
+Error codes for `isError` results: `not_found`, `forbidden` (role does not allow the tool), `conflict` (stale `expected_seq`), `invalid_state` (the transition of section 7.2 is not allowed), `not_in_batch`, `sha_not_default_branch`, `rate_limited`, `invalid_input`.
 
-```json
-{
-  "name": "mark_resolved",
-  "inputSchema": {
-    "type": "object", "additionalProperties": false, "required": ["annotation_id", "resolved_in_sha"],
-    "properties": {
-      "annotation_id": { "$ref": "#/$defs/Id" },
-      "resolved_in_sha": { "$ref": "#/$defs/Sha", "description": "A first-parent commit of the default branch whose diff touches the annotation's zone" },
-      "resolution_type": { "const": "fixed", "default": "fixed" },
-      "note": { "type": "string", "maxLength": 1000 },
-      "request_id": { "type": "string", "minLength": 1, "maxLength": 64 },
-      "expected_seq": { "type": "integer" }
-    }
-  },
-  "outputSchema": {
-    "type": "object", "additionalProperties": false, "required": ["event_id", "seq", "annotation", "verification"],
-    "properties": {
-      "event_id": { "$ref": "#/$defs/Id" },
-      "seq": { "type": "integer" },
-      "annotation": { "$ref": "#/$defs/WriteResult/properties/annotation" },
-      "verification": {
-        "type": "object", "additionalProperties": false, "required": ["parent_sha", "zone_start_line", "zone_end_line", "touches_zone"],
-        "properties": {
-          "parent_sha": { "$ref": "#/$defs/Sha" },
-          "zone_start_line": { "type": "integer" },
-          "zone_end_line": { "type": "integer" },
-          "touches_zone": { "const": true }
-        }
-      }
-    }
-  }
-}
-```
-
-Error codes for `isError` results: `not_found`, `forbidden` (role does not allow the tool), `conflict` (stale `expected_seq`), `invalid_state` (the transition of section 7.2 is not allowed), `scope_not_allowed`, `not_in_batch`, `no_addressed_verdict`, `sha_not_default_branch`, `not_yet_processed`, `target_not_resolvable`, `diff_outside_zone`, `scope_violation`, `human_reopened`, `rate_limited`, `invalid_input`.
-
-### 11.9 Resolution by the AI through MCP (proposal)
-
-The previous rule was "an AI never closes an annotation". This section proposes to relax it, for one narrow case, because the rest of the loop (the AI reads, rewrites, records a verdict) otherwise ends with a human clicking "resolve" on every annotation the AI has just fixed and a service can check mechanically. **Resolution by the AI is not the same as triage:** `triaged`, which decides whether a drifted annotation stays valid, remains **human only**, and so does `reopened`.
-
-An AI principal with the role `ai-writer` may call `mark_resolved` on an annotation only when **all** of the following hold. Each check is made by the service, in the write transaction, with the annotation row locked; the AI's claim is never trusted.
-
-1. **Scope and type.** The annotation has `scope: passage`, its status is `open` or `in_progress`, and the resolution type is `fixed`. `wontfix`, `obsolete` and `duplicate` are judgments, not facts a diff can show, so they stay human. Section, chapter, book and cross-chapter annotations stay human too: a diff that "touches the file" proves nothing about a chapter-wide remark.
-2. **Registered intent.** The annotation belongs to a batch registered by the **same principal** (`start_batch` or `POST /api/v1/batches`), and a verdict `addressed` was recorded for it in that batch (`record_verdict`). Without a registered batch there is no zone commitment and no scope guard (section 11.7).
-3. **A real default-branch commit.** `resolved_in_sha` exists in the mirror, is on the **first-parent history** of the default branch (a squash commit or a merge commit, not a side-branch commit that a merge brought in), and is not beyond the processed tip (`not_yet_processed`: try again after the next advance).
-4. **After the annotation.** The annotation's earliest `base_sha` is an ancestor of, or equal to, the commit's parent `P`.
-5. **The diff touches the segment.** The service locates the annotation's target in the text at `P`, using the anchor in force at `P` (the latest anchor-bearing event, `created`, `reanchored` or `triaged`, whose `base_sha` is an ancestor of or equal to `P`) and the algorithm of section 9.3. The result must be exact or a fuzzy match above the acceptance threshold and unambiguous; otherwise `target_not_resolvable`, and a human resolves. Then the first-parent diff `P..C` for that source (renames followed) must **intersect the annotation's zone** at `P` (section 9.7), or the call is refused with `diff_outside_zone`.
-6. **No recorded scope violation.** If section 11.7 recorded a violation for this commit, `scope_violation`.
-7. **No ping-pong.** If a human **reopened** the annotation after an AI resolution, the AI cannot resolve it again (`human_reopened`): the next resolution is a human decision.
-8. **Rate.** At most 50 `mark_resolved` per principal and hour (configurable).
-
-The event written:
-
-- `type: resolved`, `resolution_type: fixed`, `resolved_in_sha: C`, optionally `note`.
-- `actor`: `{kind: "ai", id: <principal id>, model: <configured model>}`. The `model` comes from the principal configuration (section 14.3), not from a client parameter.
-- `on_behalf_of`: `{kind: "human", id: <owner>}`, the human accountable for the token. It is **required on every event whose actor is an AI** (the schema enforces it). For a service token the owner comes from the principal configuration; with Managed OAuth it is the authenticated user.
-- `triage` becomes `none` and `status` becomes `resolved`, exactly as for a human resolution (section 7.2). This works even when `triage` was `needed`: the commit that caused the drift is the one that the checks above tie to the zone. For any other annotation that needs triage, only a human decides.
-
-Reversibility and oversight:
-
-- A human can **reopen** at any time (`reopened`, human only): status back to `open`, `resolution` cleared. The history keeps both events.
-- The app lists **"resolved by an AI, to review"** (a filter on `resolution.resolved_by.kind = ai`) and shows the actor and `on_behalf_of` on every AI-written event.
-- A human resolution is unchanged: it can still pick any default-branch SHA (section 8.2) and any resolution type.
-
-Why this is acceptable: the AI cannot invent a SHA (checks 3 and 4), cannot close a remark about text it did not change (check 5), cannot touch other scopes or judgments (check 1), cannot act without having announced the work (check 2), and every action is attributable to a human (`on_behalf_of`), visible and reversible. What remains trusted is the content of the diff: touching the zone does not prove the remark is satisfied. That is why the verdict of the writer and of the judge (section 11.5) stay recorded next to it, why a human can reopen, and why this section is a **proposal** to be confirmed (section 17).
-
-### 11.10 MCP, JSONL and the REST API
+### 11.9 MCP, JSONL and the REST API
 
 | Channel | Role |
 |---|---|
-| **MCP** | The AI channel: Grok reads (`list_annotations`, `get_annotation`, `get_passage`), works (`start_batch`), reports (`record_verdict`, `add_comment`) and resolves (`mark_resolved`) |
+| **MCP** | The AI channel: Grok reads (`list_annotations`, `get_annotation`, `get_passage`), works (`start_batch`) and reports (`record_verdict`, `add_comment`). It does not resolve |
 | REST `/api/v1` | The same functions for the web UI, the `annot` CLI and non-MCP scripts. `POST /api/v1/batches` and `POST /api/v1/batches/{id}/results` remain, for a batch runner that is not an MCP client |
 | JSONL | An **export**: archive snapshots and bulk hand-off (section 15). It is no longer how the AI receives its work. `export_jsonl` is the bounded, paged version for an MCP client |
 
@@ -1616,7 +1549,6 @@ config:
     teamDomain: myteam.cloudflareaccess.com
     audiences: { ui: "<aud tag of the UI application>", mcp: "<aud tag of the MCP application>" }
   principals: { existingConfigMap: annot-principals }               # allowlist, section 14.3
-  mcp: { markResolvedPerHour: 50 }                                  # section 11.9
 github:
   existingSecret: annot-books-deploy-key   # keys: id_ed25519, known_hosts (read-only deploy key, section 10.1)
 postgres: { existingSecret: annot-db-app, host: annot-db-rw }       # created by CloudNativePG
@@ -1674,7 +1606,17 @@ A locally-managed tunnel (a `config.yml` in a ConfigMap and a `credentials.json`
 
 **Defense in depth.** Three independent checks stand between the internet and the app: Cloudflare Access at the edge; `cloudflared` itself, configured with **Protect with Access** on the routes (`originRequest.access: { required: true, teamName, audTag: [ … ] }`), so that it validates the JWT before forwarding; and the app, which validates the JWT again (section 14.2). A tunnel alone does not validate tokens ([Application token](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/)); the `NetworkPolicy` above ensures that nothing in the cluster other than `cloudflared` can reach `annot-app`, so a forged header from another pod is useless.
 
-**DNS: a constraint to know.** A Tunnel public hostname and an Access application both require the zone to be served by **Cloudflare DNS**. For a domain registered at OVH, that means changing the domain's name servers from OVH to Cloudflare for that zone (the registration stays at OVH), or using a **dedicated domain** for this project. The records for the two hostnames are proxied CNAMEs to `<tunnel id>.cfargotunnel.com`, created with the routes. This is a question to settle before the work starts (section 17, question 5).
+**DNS: move an existing OVH domain's zone to Cloudflare (decision).** A Tunnel public hostname and an Access application both require the zone to be served by **Cloudflare DNS**. The domain stays registered at OVH; only the name servers change. The domain name and the two application hostnames are **placeholders** in this specification (`example.org`, `annot.example.org`, `mcp-annot.example.org`); substitute the real names at set-up. The records for the two hostnames are proxied CNAMEs to `<tunnel id>.cfargotunnel.com`, created with the routes.
+
+Migration, in this order ([Full setup](https://developers.cloudflare.com/dns/zone-setups/full-setup/setup/), [DNSSEC](https://developers.cloudflare.com/dns/dnssec/), [Import and export](https://developers.cloudflare.com/dns/manage-dns-records/how-to/import-and-export/)):
+
+1. **Inventory.** Export the current OVH zone (a BIND zone file if the control panel offers one, otherwise a complete manual copy) and take a `dig` of the live zone. List every record that is easy to miss: MX with priorities, SPF (`TXT` at the apex), DKIM (`TXT` under `_domainkey` selectors), DMARC (`TXT` at `_dmarc`), SRV, CAA, NS delegations of subdomains, and verification `TXT` records (Google, Microsoft and others). Keep this export as the rollback reference.
+2. **Lower TTLs.** At least 24 to 48 hours before the switch (or one full current TTL, whichever is longer), set the TTLs of critical records at OVH to a short value, typically 300 seconds, so a mid-migration correction propagates in minutes rather than hours. This does not speed up the nameserver change itself.
+3. **Add the domain to Cloudflare and import the records.** Cloudflare will also try to scan the existing zone. After import, compare every record with the export and with `dig`, especially MX, SPF, DKIM, DMARC, SRV and CNAME targets. Mail and verification records, and MX targets, must stay **DNS only** (grey cloud): Cloudflare's proxy is not valid for them. For the initial switch, leaving all records DNS-only and turning the proxy on afterwards for the HTTP hostnames only is the safer path.
+4. **DNSSEC off at OVH first.** If DNSSEC is enabled, disable it at OVH (the registrar) and wait until the DS record has expired at the parent zone before changing name servers. Verify with `dig DS example.org` — commonly 24 to 48 hours. Changing name servers while resolvers still have the old DS cached makes the domain unreachable for validating resolvers (`SERVFAIL`). OVH may also refuse to change name servers while DNSSEC is still active.
+5. **Switch name servers at OVH.** Replace the OVH name servers with the exact pair Cloudflare assigned to the zone. The registration stays at OVH. Wait until the domain is Active in Cloudflare (up to 24 hours; `dig NS example.org +trace`). Keep the OVH zone intact until everything is confirmed, as a rollback.
+6. **Re-enable DNSSEC at Cloudflare.** After the zone is Active and the previous NS TTL has expired, enable DNSSEC in Cloudflare and add the DS record Cloudflare shows at OVH (Algorithm 13, also called ECDSA P-256 with SHA-256). There is a brief window without DNSSEC between steps 4 and 6; that is the ordinary path.
+7. **Then** create the two application hostnames as proxied CNAMEs to the tunnel, and the Access applications.
 
 **SSH, without an open port (proposal).** SSH is the way to run `kubectl`, `flux` and `psql` on the node, since the Kubernetes API is not reachable from outside. Recommended: `sshd` listens on `127.0.0.1` only, and Cloudflare reaches it through a **second tunnel run as a host `systemd` service** (not the in-cluster one, so a broken k3s does not lock the owner out), published as an Access application of type SSH with a *browser-rendered terminal*, which works from Safari on the iPad ([Browser-rendered SSH](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/non-http/browser-rendering/)). Public-key or password-less login only (`PasswordAuthentication no`). Cloudflare documents the limits of that mode (for instance which policy actions it supports and how the Unix user is derived); check them at set-up time. Alternatives: Cloudflare's SSH with short-lived certificates (needs the Cloudflare One Client on the machine used, not practical on an iPad), or **restricting port 22 to a source IP**, which does not fit an iPad on a mobile network. Break-glass if the host tunnel is down: the OVH control panel's console or rescue mode. Order of operations at provisioning: harden over the initial public SSH, install the host tunnel, **check that the browser SSH works**, then bind `sshd` to localhost and enable the deny-all firewall. Do not close port 22 before the tunnel is verified.
 
@@ -1739,7 +1681,7 @@ spec: { schedule: "0 0 3 * * *", cluster: { name: annot-db }, method: plugin,
 
 Backups go through the **Barman Cloud plugin** (an `ObjectStore` resource with the bucket, credentials and retention, for example 30 days). The in-tree `barmanObjectStore` of CloudNativePG is deprecated and removed in recent versions, so a new installation uses the plugin. **The plugin requires cert-manager** (its installation guide lists it as a requirement, and the chart creates a self-signed `Issuer` and two `Certificate` objects for the mutual TLS between the operator and the plugin; it also requires a recent CloudNativePG, 1.30 or newer in the version of the guide read for this spec, so check the compatibility matrix at install time).
 
-This is a tension with the decision to drop certificate management: cert-manager is **kept as an internal dependency of the backup plugin only**. There is no ACME `ClusterIssuer`, no Let's Encrypt, no HTTP-01, no port 80 or 443, and nothing public depends on it. Its cost is about three small pods (section 13.5 budget). If that memory matters (VPS with 4 GB), the alternative is to **not use the plugin**: a nightly `pg_dump` CronJob to object storage (a JSONL snapshot already exists, section 15.2), at the price of an RPO of hours and no point-in-time recovery. This is a recorded choice, not a default: **8 GB, plugin and cert-manager; 4 GB, `pg_dump`** (section 17, question 3).
+This is a tension with the decision to drop certificate management: cert-manager is **kept as an internal dependency of the backup plugin only**. There is no ACME `ClusterIssuer`, no Let's Encrypt, no HTTP-01, no port 80 or 443, and nothing public depends on it. Its cost is about three small pods (section 13.5 budget). If that memory matters (VPS with 4 GB), the alternative is to **not use the plugin**: a nightly `pg_dump` CronJob to object storage (a JSONL snapshot already exists, section 15.2), at the price of an RPO of hours and no point-in-time recovery. **Recommendation: 8 GB, with the plugin and cert-manager**, so that backups have point-in-time recovery. The fallback on a 4 GB VPS is the nightly `pg_dump`, with an RPO of hours and no PITR. Both options stay in this specification.
 
 **Rough memory budget** on the VPS. These are **estimates** from typical idle figures and from sizing guidance in the k3s and CloudNativePG documentation (K3s documents about 1.6 GB for a server running a workload, and the CloudNativePG operator has been observed at several hundred MB even with no database); they must be measured with `kubectl top` after the first install and the table updated.
 
@@ -1755,7 +1697,7 @@ This is a tension with the decision to drop certificate management: cert-manager
 | `annot-app` and `annot-worker` (Node, git, the reader's renderer) | 0.3 to 0.6 GB |
 | **Total** | **about 1.9 to 3.5 GB** |
 
-Reading it: on **4 GB**, the stack fits but leaves little room for the page cache, image pulls and a Flux or Helm spike; it is workable only with the trims above (one `cloudflared`, one app replica, no cert-manager and plugin, metrics-server off) and is not recommended as a first choice. On **8 GB**, it has comfortable headroom. **Recommendation (proposal): the 8 GB offer.** Whichever the label (OVH has renamed and re-sized its VPS ranges; at the time of writing, third-party catalogues list a VPS-1 with 4 vCPU and 8 GB at about 6.5 euros per month before VAT in one range and 2 vCPU and 4 GB at about 4.5 euros in another, and a VPS-2 at about 8.5 to 10 euros with 8 to 12 GB), choose by RAM and disk (at least 75 GB), not by name, and check OVH's current catalogue before ordering (section 17, question 4).
+Reading it: on **4 GB**, the stack fits but leaves little room for the page cache, image pulls and a Flux or Helm spike; it is workable only with the trims above (one `cloudflared`, one app replica, no cert-manager and plugin, metrics-server off) and is not recommended as a first choice. On **8 GB**, it has comfortable headroom. **Recommendation: the 8 GB offer**, which is what the full CloudNativePG backup stack is sized for; a 4 GB VPS remains documented as a fallback with the `pg_dump` trim above. Whichever the label (OVH has renamed and re-sized its VPS ranges; at the time of writing, third-party catalogues list a VPS-1 with 4 vCPU and 8 GB at about 6.5 euros per month before VAT in one range and 2 vCPU and 4 GB at about 4.5 euros in another, and a VPS-2 at about 8.5 to 10 euros with 8 to 12 GB), choose by RAM and disk (at least 75 GB), not by name, and check OVH's current catalogue before ordering.
 
 **Alternative: OVH managed PostgreSQL.**
 
@@ -1869,7 +1811,7 @@ There is **one** way in: Cloudflare Access. It authenticates humans (through an 
 ### 14.1 Cloudflare Access in front of everything
 
 - **Applications.** `annot-ui` for the UI and the API, `annot-mcp` for the MCP endpoint, and optionally `annot-ci` for the CI notifier (section 13.3). Each has its own policy and its own **AUD tag**, so a token issued for one application is not valid for another.
-- **Humans.** An *Allow* policy for the owner's email address or addresses, through the identity provider chosen at set-up (section 17, question 10). After authentication Access sets its own session cookie on the hostname and sends the application token to the origin as the `Cf-Access-Jwt-Assertion` request header.
+- **Humans.** An *Allow* policy for the owner's email address or addresses, through the identity provider chosen at set-up (section 17, question 7). After authentication Access sets its own session cookie on the hostname and sends the application token to the origin as the `Cf-Access-Jwt-Assertion` request header.
 - **Machines.** *Service Auth* policies for service tokens (section 14.4). A service token has no human identity.
 - **Defense in depth.** The service additionally keeps its own allowlist of identities (section 14.3). A mistake in an Access policy (a widened *Allow*) therefore does not let anyone in: an authenticated but unknown identity gets `403`.
 - **CSRF.** The browser sends Access's session cookie automatically, so a state-changing request is accepted only if its `Origin` (or `Sec-Fetch-Site`) says same-origin **and** it carries a custom header (`X-Annot-Request: 1`) that a cross-site form cannot set. Pure API clients that authenticate with service-token headers are not affected.
@@ -1940,7 +1882,7 @@ Rules:
 - Tokens are created with a **finite duration** and rotated before expiry. Cloudflare can send an *Expiring Access Service Token* notification and warns when a secret-scanning partner reports a leaked token; both are enabled. A leaked token is **disabled** in Cloudflare (revoking sessions alone does not prevent new ones while the token is valid; [Service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)). If a rotation changes the client id, the allowlist entry is updated in the same commit.
 - Secrets: the client id and secret belong to the client (Grok's MCP configuration; the GitHub repository secrets of the notifier), not to the cluster.
 - For a hosted MCP client the secret passes through the provider's infrastructure: use a dedicated token, the lowest role that works (`ai-reader` is enough to try the server), and a short duration.
-- Per-principal limits in the app: requests per minute, and `mark_resolved` per hour (section 11.9).
+- Per-principal limits in the app: requests per minute, and write-tool calls per hour.
 
 ### 14.5 Authorization matrix
 
@@ -1951,7 +1893,7 @@ Rules:
 | `created` | ✓ | ✗ | ✗ (not exposed in v1) | ✗ | ✗ | ✗ | ✗ |
 | `commented`, with or without `verdict` | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ | ✓ (scope-guard notes) |
 | `status_changed` | ✓ | ✗ | ✗ | ✗ | ✓ (through `start_batch` only) | ✗ | ✓ (batch start) |
-| `resolved` | ✓ (any type, any default-branch SHA) | ✗ | ✗ | ✗ | ✓ **only** `fixed`, passage scope, verified (section 11.9) | ✗ | ✗ |
+| `resolved` | ✓ (any type, any default-branch SHA) | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | `reopened` | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | `triaged` | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | `reanchored` | ✓ (`manual`) | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ |
@@ -2030,7 +1972,7 @@ All of the following is built in `jrcligny/book-annotator` (placeholder, section
 | Piece | Content |
 |---|---|
 | Service (`annot-app`, `annot-worker`) | API, polling and job queue, write path (section 4.5), re-anchoring library (section 9), advance (section 10), Access JWT validation and principal mapping (section 14), export and import. Depends on the published reader package (reader SPEC §14) |
-| MCP server | Streamable HTTP endpoint and the tools of section 11.8, including the verification of section 11.9. Built with the official MCP TypeScript SDK, in the same process as `annot-app` |
+| MCP server | Streamable HTTP endpoint and the tools of section 11.8. Built with the official MCP TypeScript SDK, in the same process as `annot-app` |
 | Re-anchoring library | Pure functions `reanchor(oldText, newText, anchor, options)`, usable by the service and by tests. Libraries: diff-match-patch, a ULID implementation, a JSON Schema draft 2020-12 validator. Lives in the service repository, not in `tools/reader` |
 | Reader app mode | Capture form, highlights, triage queue, `ref` handling (reader SPEC §12). Islands may be built in the service, on top of the package; the library contract does not include the UI |
 | `annot` CLI | A client of the API |
@@ -2067,36 +2009,33 @@ Documentation only was changed on `feat/reader` for this architecture ([`tools/r
 
 ## 17. Open questions
 
-New with the choice of stack (items 1 to 11):
+New with the choice of stack (items 1 to 8):
 
 1. **Which authentication method does Grok's MCP client support?** Documentation of xAI's Remote MCP tool lists `server_url` (Streamable HTTP or SSE), an `authorization` value sent as the `Authorization` header and arbitrary `headers`, and no interactive OAuth flow. So the **service token** (`CF-Access-Client-Id` and `CF-Access-Client-Secret` as `headers`) is the default of section 11.8, and Access's Managed OAuth is probably not usable by Grok. This is **not tested against Access**. To verify with a real Grok session (and for every Grok surface the owner uses, since a consumer connector may differ from the API). If neither works, a fallback is a small header-translating gateway, which this spec does not want.
 2. **Polling, CI notifier, or webhook bypass?** Default: polling every 5 minutes (section 10.3). Is up to 5 minutes of latency acceptable? If not: the CI notifier through Access (section 10.7 A, recommended) or an Access bypass for one webhook path (section 10.7 B, an exception to "Access in front of everything").
-3. **Postgres in the cluster or an OVH managed database?** Default: CloudNativePG on the VPS (section 13.5). And, linked to it: on a 4 GB VPS, give up the Barman plugin (and so cert-manager) for a nightly `pg_dump`, or keep the plugin on an 8 GB VPS?
-4. **VPS-1 or VPS-2?** Choose by RAM and disk: 8 GB and at least 75 GB recommended (section 13.5). OVH's ranges and prices changed over the last two years; confirm on the current catalogue.
-5. **DNS.** Tunnel hostnames and Access need the zone on Cloudflare DNS. Move the name servers of an existing OVH domain to Cloudflare, or use a dedicated domain? Which two hostnames (UI and MCP)?
-6. **GitHub credential.** Read-only deploy key (default), or a fine-grained token with Contents: read, if SSH egress or REST polling is wanted (section 10.1)? A GitHub App is no longer planned.
-7. **Resolution by the AI** (section 11.9). Accept the rule as written (passage scope, `fixed` only, registered batch, first-parent commit whose diff touches the zone, human reopen blocks a second AI resolve, 50 per hour)? Or require a human click, as before? Should the verdict of the judge be a precondition?
-8. **Image updates.** The release workflow commits the new tag (default), or Flux image automation with a write deploy key? One repository, as the owner asked, or an app and a GitOps repository (section 3.5)?
-9. **Break-glass access.** SSH through a host-level tunnel and Cloudflare's browser terminal (section 13.3), with the OVH console as last resort. Acceptable, or is there another access path already in place?
-10. **Identity provider and people.** One-time PIN by email, or GitHub or Google as an identity provider in Access? One person, or several, and with which roles (`reviewer`, `viewer`)?
-11. **An AI reviewer that creates annotations** through MCP (`create_annotation`): wanted in a later version? It is not in the initial tool set (section 11.8).
+3. **Postgres in the cluster or an OVH managed database?** Default: CloudNativePG on the VPS (section 13.5). The VPS size is settled as a recommendation, not a remaining question: 8 GB with the Barman plugin (point-in-time recovery), and a 4 GB VPS with a nightly `pg_dump` as the fallback.
+4. **GitHub credential.** Read-only deploy key (default), or a fine-grained token with Contents: read, if SSH egress or REST polling is wanted (section 10.1)? A GitHub App is no longer planned.
+5. **Image updates.** The release workflow commits the new tag (default), or Flux image automation with a write deploy key? One repository, as the owner asked, or an app and a GitOps repository (section 3.5)?
+6. **Break-glass access.** SSH through a host-level tunnel and Cloudflare's browser terminal (section 13.3), with the OVH console as last resort. Acceptable, or is there another access path already in place?
+7. **Identity provider and people.** One-time PIN by email, or GitHub or Google as an identity provider in Access? One person, or several, and with which roles (`reviewer`, `viewer`)?
+8. **An AI reviewer that creates annotations** through MCP (`create_annotation`): wanted in a later version? It is not in the initial tool set (section 11.8).
 
 Carried over:
 
-12. **Astro SSR in the same process as the API**, or a separate API plus a single-page reader? Proposed: Astro SSR in `annot-app`, to keep one renderer and one deployable.
-13. **Annotating text that is only on a pull request.** Not supported today (section 10.2). Wanted later, with the machinery of section 10.8 (which would bring a GitHub App back)?
-14. **Section 9.8 exception** (`triage_skip: ai_batch`). Keep it or drop it? It is isolated so it can be removed without touching the rest. (It shares the batch registry with section 11.9.)
-15. **Recategorization.** A `triaged` event with `decision: modify` already changes the category in triage. Is a dedicated `recategorized` event worth adding for cases outside triage, instead of resolving as `duplicate` and re-creating?
-16. **Privacy and erasure.** Through MCP, annotation bodies, quotes and passages are sent to the AI provider, and a service-token secret transits its infrastructure: acceptable? And is an administrative redaction of an event (table owner only, leaving a tombstone) wanted?
-17. **Snapshots in the repository.** Section 15.2 argues for object storage only. Do you want a periodic snapshot committed anyway, for example at each book release?
-18. **Thresholds.** `FUZZY_ACCEPT = 0.75`, `AMBIGUITY_DELTA = 0.05`, the 3-line / 200-code-point context and the 80-code-point tolerance of the scope guard are starting points, to be calibrated on the first annotated chapters.
-19. **`book` and `cross_chapter` scopes.** Automatic rewrite in v2, or always split by a human?
-20. **Annotations on `PLAN.md` and `STYLE.md`.** The schema accepts any `.md` file of a book. Should they be annotated with the same service?
-21. **Per-book categories.** The `workshop`, `listing` and `math` additions on `feat/reader` are proposals awaiting validation.
-22. **Workflow scope.** `ci/reader.yml` is stored under `tools/reader/ci/` because the token that pushed `feat/reader` has no `workflow` scope. Still relevant, and the same applies to the CI notifier of section 10.7 A? (The reader's own workflow, build and deploy of Pages, and the reader package release workflow of reader SPEC §14, still need to be installed.)
-23. **Repository name.** The service repository is referred to as `jrcligny/book-annotator` throughout; confirm or rename it when it is created (section 3.5).
+9. **Astro SSR in the same process as the API**, or a separate API plus a single-page reader? Proposed: Astro SSR in `annot-app`, to keep one renderer and one deployable.
+10. **Annotating text that is only on a pull request.** Not supported today (section 10.2). Wanted later, with the machinery of section 10.8 (which would bring a GitHub App back)?
+11. **Section 9.8 exception** (`triage_skip: ai_batch`). Keep it or drop it? It is isolated so it can be removed without touching the rest.
+12. **Recategorization.** A `triaged` event with `decision: modify` already changes the category in triage. Is a dedicated `recategorized` event worth adding for cases outside triage, instead of resolving as `duplicate` and re-creating?
+13. **Privacy and erasure.** Through MCP, annotation bodies, quotes and passages are sent to the AI provider, and a service-token secret transits its infrastructure: acceptable? And is an administrative redaction of an event (table owner only, leaving a tombstone) wanted?
+14. **Snapshots in the repository.** Section 15.2 argues for object storage only. Do you want a periodic snapshot committed anyway, for example at each book release?
+15. **Thresholds.** `FUZZY_ACCEPT = 0.75`, `AMBIGUITY_DELTA = 0.05`, the 3-line / 200-code-point context and the 80-code-point tolerance of the scope guard are starting points, to be calibrated on the first annotated chapters.
+16. **`book` and `cross_chapter` scopes.** Automatic rewrite in v2, or always split by a human?
+17. **Annotations on `PLAN.md` and `STYLE.md`.** The schema accepts any `.md` file of a book. Should they be annotated with the same service?
+18. **Per-book categories.** The `workshop`, `listing` and `math` additions on `feat/reader` are proposals awaiting validation.
+19. **Workflow scope.** `ci/reader.yml` is stored under `tools/reader/ci/` because the token that pushed `feat/reader` has no `workflow` scope. Still relevant, and the same applies to the CI notifier of section 10.7 A? (The reader's own workflow, build and deploy of Pages, and the reader package release workflow of reader SPEC §14, still need to be installed.)
+20. **Repository name.** The service repository is referred to as `jrcligny/book-annotator` throughout; confirm or rename it when it is created (section 3.5).
 
-Resolved in this revision: GitHub OAuth, the collaborator check and the GitHub App (replaced by Cloudflare Access, a configuration allowlist and a read-only deploy key); Traefik, cert-manager for ingress, Let's Encrypt and ports 80 and 443 (replaced by a Cloudflare Tunnel with a deny-all firewall); webhooks as the trigger (replaced by polling); "an AI never resolves" (relaxed for one verified case, proposal, section 11.9); JSONL as the AI's input (replaced by MCP); where the stack runs (OVH VPS with single-node k3s, Postgres on the VPS by default); one repository for the app, chart and Flux manifests; SOPS and age for secrets.
+Resolved in this revision: GitHub OAuth, the collaborator check and the GitHub App (replaced by Cloudflare Access, a configuration allowlist and a read-only deploy key); Traefik, cert-manager for ingress, Let's Encrypt and ports 80 and 443 (replaced by a Cloudflare Tunnel with a deny-all firewall); webhooks as the trigger (replaced by polling); JSONL as the AI's input (replaced by MCP); where the stack runs (OVH VPS with single-node k3s, Postgres on the VPS by default); one repository for the app, chart and Flux manifests; SOPS and age for secrets; the DNS zone of an existing OVH domain moves to Cloudflare (section 13.3); both VPS sizes stay in the spec, with 8 GB and full CloudNativePG backups recommended and 4 GB plus a nightly `pg_dump` as the fallback (section 13.5); an AI never resolves, triages or reopens — it only proposes a verdict, optionally with a SHA, and a human validates it (section 11.6).
 
 Resolved earlier: the capture UI (reading view of `tools/reader`, with the DOM `Range` converted by `rangeToBlockOffsets` and `renderedRangeToSource`, section 5.2); "CI writes" and "protected branch token" (the service writes to its own database, not to the repository); "privacy of threads" (threads are in the database, behind Access); the service in its own repository and the reader as a versioned package (section 3.5); the S3-compatible object storage stays provider-agnostic, with OVH Object Storage recommended (section 15.2); no required check run, no pull request dry-run and no staged decisions (section 10); anchors are content-based hunks, `TextPositionSelector` an optional hint (section 5.1).
 
@@ -2121,7 +2060,8 @@ Quotes (`exact`, `prefix`, `suffix`) are French because they are copied from the
 | 13 | `reanchored` C, `exact`, `surrounding: changed`, `needs_triage: false` | The section body changed, but the heading path and the file did not; a section-scoped remark is not triaged on ordinary body edits |
 | 14 | `reanchored` D, `exact`, `surrounding: changed`, `needs_triage: true` | The quote is intact, but the enclosing block was rewritten; a passage-scoped remark is triaged |
 | 15 | `triaged` D, `decision: keep` | After the merge has landed and D was put in the triage queue: the human keeps the remark on the new block, with `base_sha` = the default-branch (merge) commit |
-| 16 | `resolved` A by the **AI writer**, `fixed`, `pr: 12` | Resolved on the default branch after the merge, through `mark_resolved` (section 11.9). `resolved_in_sha` is the merge commit; the service checked that it is on the first-parent history and that its diff touches A's zone. The event carries `actor.kind: ai` and `on_behalf_of` the owner, and appears in the "resolved by an AI, to review" list. A human can `reopen` it. There is no `pending` placeholder and no `resolution_recorded` event |
-| 17 | `reanchored` B, `manual`, `exact` | Human confirmation of the new selector after the merge, not a `triaged` event, because triage was not requested |
+| 16 | `commented` by the AI writer on A, `addressed`, with `proposed_resolved_in_sha` | After the merge has landed, a new verdict proposes the merge commit as the resolution SHA. Status is unchanged. The proposal appears in the "verdicts to validate" view (section 11.6) |
+| 17 | `resolved` A by the **human**, `fixed`, `pr: 12` | The human accepts the proposal in the UI. `resolved_in_sha` is the merge commit (the proposed SHA, which also matches `Annotation-Ids`); `pr` is an optional pointer. There is no `pending` placeholder and no `resolution_recorded` event |
+| 18 | `reanchored` B, `manual`, `exact` | Human confirmation of the new selector after the merge, not a `triaged` event, because triage was not requested |
 
-Rows 12–16 are the post-merge sequence on the default branch: the service re-anchors, the human triages D, and the AI resolves A with the merge SHA (a human may equally resolve A, with any resolution type). `seq` is the order. All three categories used (`style`, `clarify`, `example`) belong to the base list, so they are valid for every book.
+Rows 12–18 are the post-merge sequence on the default branch: the service re-anchors, the human triages D, the AI proposes a resolution SHA for A, and the human accepts it. `seq` is the order. All three categories used (`style`, `clarify`, `example`) belong to the base list, so they are valid for every book.

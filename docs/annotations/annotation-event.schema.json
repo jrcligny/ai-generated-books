@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/jrcligny/ai-generated-books/docs/annotations/annotation-event.schema.json",
   "title": "Review annotation event",
-  "description": "One event of the annotation service (docs/annotations/SPEC.md). Events are stored in the 'events' table of Postgres, the source of truth; this schema is the contract for the 'payload' column and for the lines of a JSONL export. Who may write which type is enforced here (actor kinds, and 'on_behalf_of' for every AI action); whether an AI resolution is justified (scope, registered batch, SHA, diff touching the zone) is checked by the service (SPEC section 11.9). Category membership is not checked here: the service checks it against the book's resolved category list (SPEC section 6.1).",
+  "description": "One event of the annotation service (docs/annotations/SPEC.md). Events are stored in the 'events' table of Postgres, the source of truth; this schema is the contract for the 'payload' column and for the lines of a JSONL export. Who may write which type is enforced here (actor kinds, and 'on_behalf_of' for every AI action). An AI never writes resolved, triaged or reopened: it may only comment and record a verdict, optionally with a proposed resolution SHA (SPEC section 11.6). Category membership is not checked here: the service checks it against the book's resolved category list (SPEC section 6.1).",
   "type": "object",
   "required": [
     "schema_version",
@@ -181,8 +181,7 @@
             "properties": {
               "kind": {
                 "enum": [
-                  "human",
-                  "ai"
+                  "human"
                 ]
               }
             },
@@ -274,36 +273,6 @@
           "required": [
             "on_behalf_of"
           ]
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "type": {
-            "const": "resolved"
-          },
-          "actor": {
-            "properties": {
-              "kind": {
-                "const": "ai"
-              }
-            },
-            "required": [
-              "kind"
-            ]
-          }
-        },
-        "required": [
-          "type",
-          "actor"
-        ]
-      },
-      "then": {
-        "properties": {
-          "resolution_type": {
-            "const": "fixed"
-          }
         }
       }
     }
@@ -795,11 +764,30 @@
           "$ref": "#/$defs/ulid"
         },
         "commit_sha": {
-          "$ref": "#/$defs/sha"
+          "$ref": "#/$defs/sha",
+          "description": "Informational: a branch commit that may disappear on squash merge. Not a resolution SHA."
+        },
+        "proposed_resolved_in_sha": {
+          "$ref": "#/$defs/sha",
+          "description": "Optional default-branch SHA proposed for a later human resolution (SPEC section 11.6). Does not change status. Allowed only when verdict is present. The service checks that the SHA is on the default branch's history; a human must still write the resolved event."
         }
       },
       "required": [
         "body"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "proposed_resolved_in_sha"
+            ]
+          },
+          "then": {
+            "required": [
+              "verdict"
+            ]
+          }
+        }
       ]
     },
     "reanchored": {
@@ -959,7 +947,7 @@
         },
         "resolved_in_sha": {
           "$ref": "#/$defs/sha",
-          "description": "SHA of the default-branch commit that contains the fix (fixed) or the examined text (other types). Always a real SHA: the literal 'pending' is not accepted (SPEC section 8.2). From an AI it must also lie on the first-parent history of the default branch and its diff must touch the annotation's zone (SPEC section 11.9; checked by the service)."
+          "description": "SHA of the default-branch commit that contains the fix (fixed) or the examined text (other types). Always a real SHA: the literal 'pending' is not accepted (SPEC section 8.2)."
         },
         "pr": {
           "type": "integer",
