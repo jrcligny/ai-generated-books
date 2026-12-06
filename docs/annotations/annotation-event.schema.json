@@ -682,14 +682,14 @@
         },
         "needs_triage": {
           "type": "boolean",
-          "description": "True when a human must choose keep, modify or resolve (SPEC §9.7). Never inferred from the score alone."
+          "description": "True when a human must choose keep, modify or resolve (SPEC §9.7). Depends on the scope: a rewritten passage requests triage; a section, chapter or book requests it only when its identity changes, never on ordinary body edits. Never inferred from the score alone."
         },
         "surrounding": {
           "enum": [
             "unchanged",
             "changed"
           ],
-          "description": "Whether the annotation's zone (enclosing block, section, chapter or book) changed outside the exact quote, after whitespace normalization (SPEC §9.7)."
+          "description": "Whether the annotation's zone body changed outside the exact quote, after whitespace normalization (SPEC §9.7). For a passage, a changed enclosing block requests triage. For a section, chapter or book, a changed body is recorded but does not by itself request triage; identity changes (heading, file, book title) do."
         },
         "triage_skip": {
           "const": "ai_batch",

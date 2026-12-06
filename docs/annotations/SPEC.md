@@ -41,7 +41,7 @@ The books in this repository are AI-generated. Human review produces remarks on 
 | Anchor | What ties an annotation to its text: exact quote, context, indicative position, heading path, `base_sha` |
 | `base_sha` | Commit at which the anchor was last placed or re-anchored |
 | Batch | Set of annotations sent together to the AI for one rewrite |
-| Zone | The Markdown extent an annotation covers: the enclosing block or blocks for a passage, the section, the chapter or the book |
+| Zone | The Markdown extent used to detect a rewrite: for a passage, the enclosing block or blocks; for a section, chapter or book, the identity of that target (heading path, file, book), not its body (section 9.7) |
 | Triage | Human choice, on an unresolved annotation whose passage changed, to keep, modify or resolve it (section 9.7) |
 | Resolved category list | Categories available in one book: the base list modified by the book's file (section 6.1) |
 
@@ -449,7 +449,7 @@ Inputs: the anchor (`exact`, `prefix`, `suffix`, `start`, `end`, `heading_path`,
    - Best score ≥ `FUZZY_ACCEPT`: `drifted`, `method: fuzzy`, `score`, target = best candidate.
 8. **Otherwise**: `orphaned`, no target.
 
-Re-anchoring never turns `drifted` into `exact` by itself, whatever the score. A `drifted` or `orphaned` result, and an `exact` result whose surrounding zone changed, request human triage (section 9.7). The human's `triaged` event is what promotes the anchor to `exact` or closes the annotation. The only time a human confirms a drift with `reanchored` (`method: manual`) rather than `triaged` is when triage was not requested (section 9.8).
+Re-anchoring never turns `drifted` into `exact` by itself, whatever the score. Whether a result requests human triage depends on the scope (section 9.7): a rewritten passage does; a section, chapter or book does only when its identity changes, not when its body is edited. The human's `triaged` event is what promotes a drifted anchor to `exact` or closes the annotation. The only time a human confirms a drift with `reanchored` (`method: manual`) rather than `triaged` is when triage was not requested (section 9.8).
 
 ### 9.4 Duplicate quote
 
@@ -464,10 +464,10 @@ At creation, the tool refuses an ambiguous anchor: if `exact + prefix + suffix` 
 
 ### 9.5 Section, chapter, book
 
-- **`section`**: look for the last heading of `heading_path` at HEAD under the same parent headings. Found unchanged: `exact`. Found with a close heading (`sim ≥ FUZZY_ACCEPT`, same level, same parent): `drifted`. Otherwise: `orphaned`. Then compare the section body (section 9.7).
-- **`chapter`**: `exact` as long as the file exists (after a possible rename). Then compare the file (section 9.7).
-- **`book`**: `exact` as long as the book folder exists. Then compare the book's Markdown files (section 9.7).
-- **`cross_chapter`**: each target is re-anchored on its own, and the event carries `target_index`. The overall `anchor_state` is the worst of the targets' states. `needs_triage` is true if any target needs it.
+- **`section`**: look for the last heading of `heading_path` at HEAD under the same parent headings. Found unchanged: `exact`. Found with a close heading (`sim ≥ FUZZY_ACCEPT`, same level, same parent): `drifted`. Otherwise: `orphaned`. An ordinary edit of the section body does not change this result and does not request triage (section 9.7).
+- **`chapter`**: `exact` as long as the file exists (after a possible rename). An ordinary edit of the chapter body does not request triage; a rename, a deletion or an H1 change does (section 9.7).
+- **`book`**: `exact` as long as the book folder exists. An ordinary edit, and a chapter rename or H1 change inside the book, do not request triage; a rename or deletion of the book, or a change of the book title, does (section 9.7).
+- **`cross_chapter`**: each target is re-anchored on its own, and the event carries `target_index`. The overall `anchor_state` is the worst of the targets' states. `needs_triage` is true if any target needs it, using that target's own rule (section 9.7).
 
 ### 9.6 Rename and deletion
 
@@ -481,24 +481,31 @@ An annotation stays tied to a specific passage. If that passage is rewritten and
 
 #### When triage is requested
 
-After sections 9.3–9.6 have produced an `anchor_state` and a proposed `target` (if any), compute the annotation's **zone** at `base_sha` and at HEAD, using the same definition as section 11.1:
+After sections 9.3–9.6 have produced an `anchor_state` and a proposed `target` (if any), decide whether the **identity** of the target has changed, and optionally record whether its body has changed.
+
+The **zone** is still computed, for the report and for the `surrounding` field, after the whitespace normalization of step 6 in section 9.3 (runs of spaces, line breaks and leading `> ` collapsed):
 
 - `passage`: the Markdown block or blocks (paragraph, list item, callout, code block) that contain the quote
 - `section`: from the heading to the next heading of the same or a higher level
 - `chapter`: the whole file
 - `book`: every Markdown source of the book
-- `cross_chapter`: the union of the targets' zones
+- `cross_chapter`: the union of the targets' zones, each computed with that target's kind
 
-Compare the two zones after the whitespace normalization of step 6 in section 9.3 (runs of spaces, line breaks and leading `> ` collapsed). `surrounding` is `changed` if the zone text outside the `exact` quote (for a passage) or the whole zone (for a wider scope) differs; otherwise it is `unchanged`. A rewrap or typographic spacing change alone does not request triage.
+`surrounding` is `changed` if the zone text outside the `exact` quote (for a passage) or the whole zone body (for a wider scope) differs; otherwise it is `unchanged`. A rewrap or typographic spacing change alone counts as `unchanged`. For section, chapter and book scopes, a `changed` body is recorded but does **not** by itself request triage.
 
-For an `open` or `in_progress` annotation, the `reanchored` event sets `needs_triage: true` when:
+For an `open` or `in_progress` annotation, the `reanchored` event sets `needs_triage: true` according to the scope, unless the exception of section 9.8 applies:
 
-- `anchor_state` is `drifted` or `orphaned`, or
-- `surrounding` is `changed`
+| Scope | Triage is requested when | Triage is not requested when |
+|---|---|---|
+| `passage` | `anchor_state` is `drifted` or `orphaned`, or the enclosing block or blocks changed (`surrounding: changed`) | The quote is `exact` and the enclosing block or blocks are unchanged, including a rewrap |
+| `section` | The section is removed (`orphaned`); its heading text changes (`drifted`, or a new exact heading that is not identical); it moves (the parent entries of `heading_path` change); or its source file is renamed or deleted | Ordinary edits of the section body, including adding or rewriting paragraphs, while the heading path and the file stay the same |
+| `chapter` | The source file is renamed (`method: rename`) or deleted (`orphaned`); or the chapter title changes — the H1 in the Markdown, or the `title` of that piece in `<book>/book.yml` | Ordinary edits of the chapter body, while the file path and the title stay the same |
+| `book` | The book folder is renamed or deleted, or the book title (`title` in `<book>/book.yml`) changes | Ordinary edits of any chapter; a chapter file being renamed, deleted or retitled inside the book. A book-scoped remark is not tied to one file, so those chapter-level identity changes do not ask the question |
+| `cross_chapter` | Any of its targets would request triage under the rule of that target's kind (`passage`, `section` or `chapter` above) | Every target, taken on its own, would not |
 
-unless the exception of section 9.8 applies.
+A `drifted` or `orphaned` passage, section or chapter therefore always requests triage: those states already mean the quote, the heading or the file is no longer intact. An `exact` chapter whose H1 changed is the one case where `anchor_state` stays `exact` and triage is still requested, because a chapter target has no quote to drift.
 
-Otherwise `needs_triage` is `false`. An `exact` re-match whose zone is unchanged only updates offsets, prefix, suffix and `heading_path`; no question is asked.
+Otherwise `needs_triage` is `false`. An `exact` re-match that does not meet the table only updates offsets, prefix, suffix and `heading_path`; no question is asked.
 
 The projection then has `triage: needed`. Nothing else changes automatically: the status stays `open` or `in_progress`, and a `drifted` anchor stays `drifted` until a human decides.
 
@@ -629,7 +636,7 @@ Multisets are compared rather than a prefix, because a `union` merge may interle
 | `status_changed` ignored after merge; two conflicting `triaged`/`resolved` events | Warning |
 | `pending` resolution older than 7 days on `main` | Warning |
 | Scope guard: overflow within tolerance | Warning |
-| `exact` re-anchoring with unchanged surrounding (offsets updated, no triage) | Info |
+| `exact` re-anchoring with no triage (offsets updated, or a section/chapter/book body edit only) | Info |
 
 Exit codes of `annot check`:
 
@@ -648,7 +655,7 @@ Exit codes of `annot check`:
 
 CI does not only check: it may append `reanchored` and `resolution_recorded`. It never appends `triaged`.
 
-- **On a pull request** (branch of the same repository): if step 7 produces re-anchorings, CI appends the `reanchored` events to the journals (including `needs_triage`, `surrounding` and, when section 9.8 applies, `triage_skip`) and pushes a `chore(annotations): reanchor` commit to the pull request branch. `exact` anchors with an unchanged zone thus stay fresh. Changed or drifted passages are recorded with their proposed target, but they stay in `triage: needed` until a human appends `triaged`. After that push, the check still fails while any annotation awaits triage, which is what blocks the merge. A push made with `GITHUB_TOKEN` does not retrigger the workflow, so there is no loop. Option `push_reanchors: false`: CI only uploads the artifact, and the author runs `annot reanchor` locally; the failure for pending triage still applies.
+- **On a pull request** (branch of the same repository): if step 7 produces re-anchorings, CI appends the `reanchored` events to the journals (including `needs_triage`, `surrounding` and, when section 9.8 applies, `triage_skip`) and pushes a `chore(annotations): reanchor` commit to the pull request branch. `exact` anchors that do not need triage thus stay fresh. Passages (and section, chapter or book targets whose identity changed) that need triage are recorded with their proposed target, and stay in `triage: needed` until a human appends `triaged`. After that push, the check still fails while any annotation awaits triage, which is what blocks the merge. A push made with `GITHUB_TOKEN` does not retrigger the workflow, so there is no loop. Option `push_reanchors: false`: CI only uploads the artifact, and the author runs `annot reanchor` locally; the failure for pending triage still applies.
 - **After merge to `main`**: the job appends the `resolution_recorded` events (section 8.2) and any `reanchored` events. If `main` is protected, it pushes them to an `annotations/maintenance` branch and opens or updates a pull request; otherwise it pushes directly. A maintenance pull request that introduces `triage: needed` cannot be merged until those annotations are triaged, like any other pull request. These commits only touch journals, and the append-only check applies to them as everywhere else.
 
 > **Note**
@@ -745,7 +752,7 @@ The human reviews the batch diff and both opinions (writer and judge), then for 
 - sets it back to `open` with a comment, for a later batch (and, if the anchor drifted under section 9.8, confirms the new selector with `reanchored`, `method: manual`);
 - or reverts the batch commit (`git revert`) and sets everything back to `open`.
 
-Open annotations that were not in the batch but whose zone overlaps the rewritten passage appear in the triage queue (section 9.7). They are a separate question, not closed by accepting the batch.
+Open annotations that were not in the batch and that need triage under section 9.7 — typically other **passage** annotations whose quote or enclosing block was touched — appear in the triage queue. They are a separate question, not closed by accepting the batch. A section, chapter or book annotation whose body was edited, but whose heading, file or title did not change, does not enter the queue.
 
 ### 11.7 Scope guard
 
@@ -831,8 +838,7 @@ Expected libraries: diff-match-patch (available in Python and JavaScript), a ULI
 7. **Privacy of threads.** Comments are public if the repository is. No private field is planned.
 8. **Recategorization.** A `triaged` event with `decision: modify` can already change the category when triage is needed. Is a dedicated `recategorized` event still worth adding for the cases that are not in triage, rather than resolving as `duplicate` and re-creating?
 9. **Per-book categories.** The `workshop`, `listing` and `math` additions on `feat/reader` are proposals awaiting validation.
-10. **Triage sensitivity of wide scopes.** A non-whitespace change anywhere in a `chapter` or `book` target requests triage for every open annotation of that scope. That can be noisy. Should those scopes only be triaged on rename, deletion or a heading change?
-11. **Section 9.8 exception.** Should the annotation addressed by an AI batch still skip the triage queue, or should that exception be removed? It is isolated so it can be dropped without changing the rest of the rules.
+10. **Section 9.8 exception.** Should the annotation addressed by an AI batch still skip the triage queue, or should that exception be removed? It is isolated so it can be dropped without changing the rest of the rules.
 
 
 ## Appendix A. Reading the example
@@ -846,16 +852,18 @@ Quotes (`exact`, `prefix`, `suffix`) are French because they are copied from the
 | 1 | `created` A, `style`, `replace` | Wrong agreement (« aucun des deux » for feminine « variables »), `suggested_text` |
 | 2 | `created` B, `clarify`, `rewrite` | Opaque metaphor, `acceptance_criteria`, `style_rule` |
 | 3 | `created` C, `section` scope, `example` | A remark that does not fit a passage |
-| 4-5 | `status_changed` A and B → `in_progress` | Start of a batch (`batch_id`) |
-| 6-7 | `commented` by the AI writer | `addressed` report, batch `commit_sha` |
-| 8 | `commented` by the judge on B | `partially_addressed`: the criterion is not met |
-| 9 | Human `commented`, `reply_to` | Reply to the judge |
-| 10 | `resolved` A, `fixed`, `pending`, PR 12 | Resolution before merge |
-| 11 | `status_changed` B → `open` | Back to the next batch |
-| 12 | `resolution_recorded` A | Squash SHA recorded by CI |
-| 13 | `reanchored` B, `drifted`, `fuzzy`, 0.78, `needs_triage: false`, `triage_skip: ai_batch` | The quote changed with the partial rewrite; triage is skipped because this is the annotation the AI batch addressed (section 9.8) |
-| 14 | `reanchored` B, `manual`, `exact` | Human confirmation of the new selector, not a `triaged` event, because triage was not requested |
-| 15 | `reanchored` C, `exact`, `surrounding: changed`, `needs_triage: true` | The section heading is intact, but the section body changed; C was not in the batch, so triage is required |
-| 16 | `triaged` C, `decision: keep` | The human keeps the remark on the same section |
+| 4 | `created` D, `passage`, in the same encadré as B | A neighbouring sentence, not in the batch |
+| 5-6 | `status_changed` A and B → `in_progress` | Start of a batch (`batch_id`) |
+| 7-8 | `commented` by the AI writer | `addressed` report, batch `commit_sha` |
+| 9 | `commented` by the judge on B | `partially_addressed`: the criterion is not met |
+| 10 | Human `commented`, `reply_to` | Reply to the judge |
+| 11 | `resolved` A, `fixed`, `pending`, PR 12 | Resolution before merge |
+| 12 | `status_changed` B → `open` | Back to the next batch |
+| 13 | `resolution_recorded` A | Squash SHA recorded by CI |
+| 14 | `reanchored` B, `drifted`, `fuzzy`, 0.78, `needs_triage: false`, `triage_skip: ai_batch` | The quote changed with the partial rewrite; triage is skipped because this is the annotation the AI batch addressed (section 9.8) |
+| 15 | `reanchored` B, `manual`, `exact` | Human confirmation of the new selector, not a `triaged` event, because triage was not requested |
+| 16 | `reanchored` C, `exact`, `surrounding: changed`, `needs_triage: false` | The section body changed, but the heading path and the file did not; a section-scoped remark is not triaged on ordinary body edits |
+| 17 | `reanchored` D, `exact`, `surrounding: changed`, `needs_triage: true` | The quote is intact, but the enclosing block was rewritten; a passage-scoped remark is triaged |
+| 18 | `triaged` D, `decision: keep` | The human keeps the remark on the new block |
 
 In the repository, these lines would live in `fondamentaux-machine-learning/.annotations/03-ch02.jsonl`, in the order they were appended. All three categories used (`style`, `clarify`, `example`) belong to the base list, so they are valid for every book.
