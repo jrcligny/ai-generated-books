@@ -3,11 +3,11 @@
 This package turns the Markdown chapters into HTML. The same rendering serves two uses:
 
 1. the **static site** published on GitHub Pages: contents, sidebar, previous / next, glossary tooltips, search, light and dark themes;
-2. the **reading view of the annotation app** (planned, [SPEC.md §12](SPEC.md#12-annotation-app-mode-planned-not-built)): every rendered block carries its position in the `.md` file, and a per-page source map links each displayed character to its source character. Annotations stay anchored to the Markdown ([annotation SPEC](../../docs/annotations/SPEC.md) §5.2, branch `docs/annotation-spec`), never to the HTML. The annotations themselves live in the annotation service's Postgres database, not in this repository.
+2. the **reading view of the annotation app** (planned, [reader SPEC §12](https://github.com/jrcligny/book-studio/blob/main/docs/reader/SPEC.md#12-annotation-app-mode-planned-not-built)): every rendered block carries its position in the `.md` file, and a per-page source map links each displayed character to its source character. Annotations stay anchored to the Markdown ([annotation SPEC](https://github.com/jrcligny/book-studio/blob/main/docs/annotations/SPEC.md) §5.2), never to the HTML. The annotations themselves live in the annotation service's Postgres database, not in this repository.
 
 The rendering never writes to the chapters. Glossary links, textual cross-references ("le Chapitre 4") and anchors are added to the HTML only. The site chrome is in English; the books stay in French (`<html lang="en">`, `lang="fr"` on the book content).
 
-The normative description (architecture, configuration schemas, rules) is [`SPEC.md`](SPEC.md). Keep it in sync with the code.
+The normative description (architecture, configuration schemas, rules) is the [`reader SPEC`](https://github.com/jrcligny/book-studio/blob/main/docs/reader/SPEC.md) in `jrcligny/book-studio`. Keep the code here in sync with that document.
 
 ## Commands
 
@@ -48,7 +48,7 @@ client/anchor.js      DOM range ↔ block offsets, for the annotation app
 ci/reader.yml         GitHub Actions workflow (to copy into .github/workflows/)
 ```
 
-Astro renders every page statically. The chapter HTML from `render()` is injected as is (`set:html`), so the annotatable blocks are never touched by React. Only the chrome is hydrated: header, mobile sheet, sidebar, search palette, theme menu and glossary popover. See SPEC.md §2 for the rationale.
+Astro renders every page statically. The chapter HTML from `render()` is injected as is (`set:html`), so the annotatable blocks are never touched by React. Only the chrome is hydrated: header, mobile sheet, sidebar, search palette, theme menu and glossary popover. See [reader SPEC §2](https://github.com/jrcligny/book-studio/blob/main/docs/reader/SPEC.md#2-architecture) for the rationale.
 
 ## API
 
@@ -114,7 +114,7 @@ for (const { sid, start, end } of sourceRangeToRendered(page.sourceMap, a.start,
 
 `getCategories(bookId, root)` returns the resolved list: `annotations/categories.base.yml`, changed by `<book>/annotation-categories.yml` (`extends`, `add`, `remove`, `override`). The rules are those of the annotation SPEC §6.1: `structure`, `fact_check` and `example` cannot be removed, `description` is optional, `deprecated: true` keeps a category for existing events only. The site publishes each list as `<book>/categories.json`.
 
-`npm run check` fails when a category file is invalid. The base list and the per-book files stay in the repository, next to each book (book configuration, reviewed in pull requests). No annotation data is in the repository, so no check reads events: the annotation service checks that an event uses a category of the book's list, and that no used category is removed, when it writes the event, with an alert in its app after a default-branch advance ([annotation SPEC](../../docs/annotations/SPEC.md) §6.1, §10.4). Code still following the earlier design (journal check, `--base`) is listed in [SPEC.md §13](SPEC.md#13-divergences-and-code-gaps-docs-ahead-of-code).
+`npm run check` fails when a category file is invalid. The base list and the per-book files stay in the repository, next to each book (book configuration, reviewed in pull requests). No annotation data is in the repository, so no check reads events: the annotation service checks that an event uses a category of the book's list, and that no used category is removed, when it writes the event, with an alert in its app after a default-branch advance ([annotation SPEC](https://github.com/jrcligny/book-studio/blob/main/docs/annotations/SPEC.md) §6.1, §10.4). Code still following the earlier design (journal check, `--base`) is listed in [reader SPEC §13](https://github.com/jrcligny/book-studio/blob/main/docs/reader/SPEC.md#13-divergences-and-code-gaps-docs-ahead-of-code).
 
 ## Configuration files
 
@@ -127,7 +127,7 @@ for (const { sid, start, end } of sourceRangeToRendered(page.sourceMap, a.start,
 | `annotations/categories.base.yml` | Base annotation categories | — |
 | `<book>/annotation-categories.yml` | `extends`, `add`, `remove`, `override` | Base list as is |
 
-Schemas and rules: [SPEC.md §4](SPEC.md#4-configuration-files).
+Schemas and rules: [reader SPEC §4](https://github.com/jrcligny/book-studio/blob/main/docs/reader/SPEC.md#4-configuration-files).
 
 ## Publishing
 
